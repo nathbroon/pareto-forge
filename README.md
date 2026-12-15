@@ -1,0 +1,163 @@
+# Pareto Forge
+
+Multi-objective molecular design that runs entirely in a browser tab. Give it a
+starting point, say what "better" means, choose how new structures are made,
+and it searches — de novo, fragment-based, enumerated or transform-driven — and
+hands back a ranked set with the trade-offs drawn out.
+
+Nothing leaves the machine. RDKit, OpenChemLib, AutoDock Vina and Open Babel are
+all compiled to WebAssembly and served from the page itself, so the structures
+you type never reach a server. The one exception is fetching a receptor by its
+PDB code, which you can avoid by opening a local file instead.
+
+Live: **https://nathbroon.github.io/pareto-forge/**
+
+![the interface](docs/screenshot.png)
+
+## What it does
+
+**The search space — seven ways to make new molecules**
+
+| Strategy | What it does |
+| --- | --- |
+| Screen a library | score a set you already have |
+| Scaffold and R-groups | a scaffold with `[*:1]` attachment points, times your R-group lists |
+| Reaction enumeration | reagent lists through a reaction SMARTS |
+| Fragment growing | hang fragments on open positions, keeping the best as a beam |
+| Fragment linking | join two fragments through a linker library |
+| Transform scan | single-point medicinal-chemistry changes, matched-pair style |
+| De novo | a graph genetic algorithm over whole molecules |
+
+Every construction step goes through RDKit itself — MMPA fragmentation for the
+cuts, `molzip` for the joins, reaction SMARTS for the transforms — and a product
+is only kept if RDKit reads it back as a valid molecule with sensible elements,
+charge and size. The fragment pool can be the built-in set or harvested from
+your own library, which keeps the search inside chemistry you can actually make.
+
+The de novo search is a graph-based genetic algorithm in the shape of CoG
+(Brown, 2003): the chromosome is the molecular graph, crossover exchanges
+fragments between two parents at a cut bond, and mutation makes one local change
+— grow, swap a substituent, trim, scaffold hop, or apply a transform. Selection
+is a tournament on whichever ranking model the profile is using, so with Pareto
+ranking it behaves like NSGA-II and with desirability like a fitness tournament.
+
+**The profile — seven ways to say what you want**
+
+* **Desirability, geometric mean** — each property gets a four-point curve; the
+  weighted geometric mean means a zero anywhere sinks the molecule.
+* **Desirability, weighted sum** — a strong property can compensate for a weak one.
+* **Worst term only** — the Chebyshev view: nothing compensates for anything.
+* **Probability of success** — each property carries an uncertainty, and the score
+  is the chance the molecule really does meet every criterion. Scores come with a
+  spread, so candidates that cannot be told apart are not pretended to be ranked.
+* **Pareto ranking** — no weights at all. Non-dominated sorting into fronts with
+  crowding distance, so the trade-off surface comes back whole.
+* **Distance from an ideal** — weighted Euclidean or Manhattan distance from the
+  middle of every window.
+* **An expression you write** — arithmetic over the property keys, e.g.
+  `qed*3 - 0.4*sync + 0.5*shape`, or `-(dock)/heavy` for a ligand-efficiency drive.
+
+Any objective can also be marked as a **filter**, in which case its outer limits
+are hard and candidates that break them rank behind everything feasible. Profiles
+export and import as JSON, so a house profile can be kept in version control and
+handed round.
+
+**What gets scored**
+
+Properties come from RDKit (MW, cLogP, TPSA, HBD, HBA, rotatable bonds, rings,
+Fsp3, heavy atoms, stereocentres, spiro and bridgehead atoms, MR, Labute ASA),
+plus QED recomputed from RDKit's own parameters, Delaney's ESOL for solubility,
+a synthetic-complexity estimate, and the 116 structural alerts QED uses.
+
+Three objectives are costly, so they are tiered:
+
+* **3D shape and pharmacophore overlap** against the query — conformers from
+  OpenChemLib, Gaussian overlay as in shape-it — computed for the best of each
+  batch rather than every candidate.
+* **Docking** with AutoDock Vina, run on the hits you choose, never on the whole
+  population: it is far too slow for that, and pretending otherwise would be
+  dishonest about what a browser can do.
+* **Novelty**, as one minus the highest Morgan similarity to the starting set.
+
+**Looking at the answer**
+
+A trade-off plot on any two properties, with the front in that plane drawn as a
+staircase and the front over all objectives ringed; a parallel-coordinates view
+of the whole profile; a 3D pane showing the query, the overlaid pose and the
+docked pose; a series view that finds the common substructure of the top hits and
+highlights it; and a sortable table with structures, desirability-coloured cells
+and the reason a candidate failed. CSV and SDF out.
+
+## Running it
+
+It is a static page. Open `index.html` through any web server:
+
+```sh
+python -m http.server 8000     # then open http://localhost:8000
+```
+
+Or use the hosted copy above. Chrome on a desktop is what it is built for;
+it works in Firefox and Safari, and on a phone it is cramped but usable.
+
+Docking needs `SharedArrayBuffer`, which browsers only grant to cross-origin
+isolated pages. `coi-serviceworker.js` arranges that on static hosts such as
+GitHub Pages; the first load installs it and reloads once.
+
+## Why the tiers matter
+
+A genetic algorithm asks for tens of thousands of scores. Properties cost
+microseconds, a conformer ensemble and shape overlay cost tens of milliseconds,
+and a docking run costs seconds. Scoring everything the same way would mean
+either a tiny search or a long wait, so the cheap tier drives the search, the 3D
+tier refines the best of each batch, and docking is reserved for the hits you
+decide to spend time on. The table says plainly which candidates never reached
+the 3D tier rather than scoring them zero.
+
+## Honesty about the numbers
+
+* **QED** agrees with `rdkit.Chem.QED.qed` to within 1e-15 on a 400-molecule
+  sample — it is RDKit's model, recomputed in JavaScript because the WebAssembly
+  build does not expose it.
+* **logS** is Delaney's ESOL equation, reproduced exactly; it is a 2004 fit, not
+  a measurement.
+* **SynC is not SA score.** Ertl and Schuffenhauer's score needs unfolded Morgan
+  fragment identifiers, which MinimalLib does not expose, so it cannot be
+  reproduced here. SynC is an explicit penalty sum over size, ring fusion, spiro
+  and bridgehead centres, stereocentres, macrocycles and unusual elements. It
+  ranks molecules in roughly the same order (Spearman 0.61 against SA score on
+  400 molecules) and should be read as a nudge, not a synthesis route.
+* **Docking scores are Vina's**, with the usual caveats, from a rigid receptor
+  prepared automatically. Treat them as a sort key, not a prediction.
+
+`VALIDATION.md` has the detail, and `tools/validate_vs_rdkit.py` re-runs the
+comparison on every push.
+
+## Repository
+
+```
+index.html          the whole interface, with its stylesheet
+js/chem.js          properties, QED, complexity, pharmacophore typing
+js/objectives.js    desirability, probability, Pareto sorting, expressions
+js/build.js         cutting, joining and the construction operators
+js/generate.js      the seven search strategies, as generators
+js/worker.js        the design worker: scoring tiers and the run loop
+js/shape.js         Gaussian shape and pharmacophore overlay
+js/dock.js, prep.js AutoDock Vina and Open Babel, from Dock Lens
+js/app.js           the page
+data/               bundled sets and QED's parameters
+tools/              the test harnesses
+```
+
+## Testing
+
+```sh
+node tools/engine_test.js          # chemistry and every search strategy, headless
+python tools/validate_vs_rdkit.py  # the browser's numbers against RDKit in Python
+python tools/test_browser.py       # the real page in headless Chromium
+python tools/ci_check.py           # all three, as the workflow runs them
+```
+
+## Licence
+
+MIT, Copyright (c) 2026 Nathan Brown, Croftware. The bundled engines keep their
+own licences — see `THIRD-PARTY.md`.

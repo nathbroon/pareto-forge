@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pareto Forge — multi-objective molecular design in the browser</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Structures entered here stay in the browser. The policy below is what
+     enforces that: the only outside host it can reach is the PDB file service,
+     and only because fetching a receptor by its code needs it. Everything
+     else - RDKit, OpenChemLib, Vina, Open Babel - is served from this origin
+     and runs on the device. -->
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'self';
+  script-src 'self' 'wasm-unsafe-eval';
+  style-src 'self' 'unsafe-inline';
+  img-src 'self' data: blob:;
+  font-src 'self';
+  connect-src 'self' https://files.rcsb.org;
+  worker-src 'self' blob:;
+  object-src 'none';
+  base-uri 'none';
+  form-action 'none'">
+<meta name="description" content="Design molecules against several objectives at once: de novo, fragment growing and linking, scaffold and reaction enumeration, matched-pair transforms, with properties, 3D shape and docking. Runs entirely in the browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>⬢</text></svg>">
+<script src="coi-serviceworker.js"></script>
+<style>
+  :root{
+    --bg:#0e1116; --rail:#141921; --card:#192029; --card2:#1f2731; --line:#2b3542;
+    --line2:#3a4656; --ink:#e8edf4; --ink2:#aebacb; --dim:#7d8b9e;
+    --accent:#e0a33c; --accent-dk:#3d2f12; --warm:#f2a35c; --good:#6fcf88;
+    --bad:#e2695f; --violet:#9b8cf0; --cool:#45c8bf;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+    --r:10px; --shadow:0 2px 10px #0006;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);overflow:hidden}
+  button,input,select,textarea{font:inherit;color:inherit}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:#2c3643;border-radius:6px}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  header{height:52px;display:flex;align-items:center;gap:14px;padding:0 16px;
+         border-bottom:1px solid var(--line);background:var(--rail)}
+  .brand{display:flex;align-items:baseline;gap:9px;font-weight:650;letter-spacing:.1px}
+  .brand .mark{color:var(--accent);font-size:17px}
+  .brand .tag{font-weight:400;font-size:12.5px;color:var(--dim)}
+  header .spacer{flex:1}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
+        background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--ink2)}
+  .pill b{color:var(--ink);font-weight:600}
+  .pill.live b{color:var(--accent)}
+
+  .layout{display:grid;grid-template-columns:var(--rail-w,392px) 6px 1fr;
+          height:calc(100% - 52px)}
+  .rail{background:var(--rail);border-right:1px solid var(--line);display:flex;
+        flex-direction:column;min-height:0}
+  .railscroll{overflow-y:auto;padding:14px 14px 4px;flex:1;min-height:0}
+  .work{display:grid;grid-template-rows:var(--viewer-h,46%) 6px 1fr;min-height:0}
+  .gutter{background:var(--rail);position:relative}
+  .gutter:after{content:"";position:absolute;inset:0;background:var(--line)}
+  .gutter:hover:after,.gutter.dragging:after{background:var(--accent)}
+  .gutter.v{cursor:col-resize}
+  .gutter.h{cursor:row-resize}
+  .gutter.v:after{left:2px;right:2px}
+  .gutter.h:after{top:2px;bottom:2px}
+
+  .step{margin-bottom:18px}
+  .step h2{display:flex;align-items:center;gap:9px;margin:0 0 9px;font-size:12px;
+           text-transform:uppercase;letter-spacing:.1em;color:var(--ink2);font-weight:650}
+  .step h2 i{width:19px;height:19px;border-radius:50%;background:var(--accent-dk);
+             color:var(--accent);font-style:normal;font-size:11px;font-weight:700;
+             display:grid;place-items:center;flex:none}
+  .step h2 .right{margin-left:auto;font-weight:400;text-transform:none;letter-spacing:0;
+                  color:var(--dim);font-size:11.5px}
+  .hint{font-size:11.5px;color:var(--dim);margin:6px 0 0}
+  .hint code{font-family:var(--mono);font-size:11px;color:var(--ink2)}
+
+  textarea,input[type=text],input[type=number],select{width:100%;background:var(--card);
+    border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  textarea{font-family:var(--mono);font-size:12px;resize:vertical;min-height:54px;line-height:1.45}
+  textarea:focus,input:focus,select:focus{outline:none;border-color:var(--accent)}
+  label.row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink2);
+            margin:7px 0}
+  label.row input[type=checkbox]{width:auto;accent-color:var(--accent)}
+
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+  .chip{padding:4px 9px;border-radius:999px;background:var(--card);border:1px solid var(--line);
+        font-size:11.5px;color:var(--ink2);cursor:pointer;white-space:nowrap}
+  .chip:hover{border-color:var(--line2);color:var(--ink)}
+  .chip.on{background:var(--accent-dk);border-color:var(--accent);color:var(--accent)}
+
+  .btn{padding:8px 13px;border-radius:9px;background:var(--card);border:1px solid var(--line);
+       cursor:pointer;font-size:12.5px;color:var(--ink2)}
+  .btn:hover{border-color:var(--line2);color:var(--ink)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#1a1205;font-weight:650}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.danger{border-color:#4a2b29;color:var(--bad)}
+  .btn[disabled]{opacity:.45;cursor:default}
+  .btnrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+
+  details{margin-top:9px}
+  summary{cursor:pointer;font-size:12px;color:var(--ink2);list-style:none;
+          display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:8px;
+          background:var(--card);border:1px solid var(--line)}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"▸";color:var(--dim);font-size:10px}
+  details[open] summary::before{content:"▾"}
+  details .body{padding:10px 2px 2px}
+
+  /* ------------------------------------------------------- query card */
+  .qcard{margin-top:9px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);
+         padding:8px;display:flex;gap:10px;align-items:center;min-height:92px}
+  .qcard svg{width:148px;height:92px;flex:none;background:#fff;border-radius:6px}
+  .qcard .qmeta{font-size:11.5px;color:var(--dim);line-height:1.5;min-width:0}
+  .qcard .qmeta b{color:var(--ink);font-weight:600}
+  .feat{display:inline-flex;align-items:center;gap:4px;margin:2px 6px 0 0;font-size:11px}
+  .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+
+  /* -------------------------------------------------------- strategy */
+  .strat{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .scard{padding:8px 9px;border-radius:9px;background:var(--card);border:1px solid var(--line);
+         cursor:pointer}
+  .scard:hover{border-color:var(--line2)}
+  .scard.on{border-color:var(--accent);background:#241d0f}
+  .scard .n{font-weight:600;font-size:12.5px}
+  .scard .d{font-size:11px;color:var(--dim);margin-top:2px;line-height:1.35}
+
+  /* ---------------------------------------------------------- curves */
+  .curves{display:flex;flex-direction:column;gap:3px}
+  .curve{padding:5px 7px 4px;border-radius:9px;border:1px solid transparent}
+  .curve:hover{background:#161d26;border-color:var(--line)}
+  .curve.off{opacity:.42}
+  .crow{display:flex;align-items:center;gap:8px;font-size:11.5px}
+  .crow .nm{width:62px;color:var(--ink);font-weight:600;cursor:pointer}
+  .crow .nm small{display:block;font-weight:400;color:var(--dim);font-size:10px}
+  .crow input[type=number]{width:52px;padding:3px 5px;font-size:11px;text-align:center;
+                           font-family:var(--mono)}
+  .crow .w{width:46px}
+  .crow .sp{flex:1}
+  .crow .hardbox{display:flex;align-items:center;gap:3px;color:var(--dim);font-size:10px}
+  .curve canvas{width:100%;height:26px;margin-top:3px;display:block}
+
+  .modes{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 8px}
+
+  /* --------------------------------------------------------- progress */
+  .bar{height:6px;border-radius:4px;background:var(--card2);overflow:hidden;margin-top:9px}
+  .bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .2s}
+  .runline{font-size:11.5px;color:var(--dim);margin-top:6px;font-family:var(--mono)}
+
+  /* ------------------------------------------------------------ work */
+  .tabs{display:flex;gap:4px;padding:8px 10px 0;border-bottom:1px solid var(--line);
+        background:var(--rail);align-items:center}
+  .tab{padding:6px 11px;border-radius:8px 8px 0 0;font-size:12.5px;color:var(--dim);
+       cursor:pointer;border:1px solid transparent;border-bottom:none}
+  .tab.on{background:var(--bg);color:var(--ink);border-color:var(--line)}
+  .tabs .spacer{flex:1}
+  .panewrap{position:relative;min-height:0;display:flex;flex-direction:column}
+  .pane{flex:1;min-height:0;display:none;position:relative}
+  .pane.on{display:block}
+  #plot,#parallel{width:100%;height:100%;display:block}
+  #viewer3d{width:100%;height:100%;position:relative}
+  .axespick{position:absolute;left:10px;top:8px;display:flex;gap:6px;z-index:3}
+  .axespick select{width:auto;padding:3px 6px;font-size:11.5px;background:#121820cc}
+  .legend{position:absolute;right:12px;top:8px;font-size:11px;color:var(--dim);
+          background:#121820cc;border:1px solid var(--line);border-radius:8px;padding:6px 9px;
+          line-height:1.6;z-index:3}
+
+  /* ----------------------------------------------------------- table */
+  .tablewrap{overflow:auto;min-height:0;height:100%}
+  table{border-collapse:collapse;width:100%;font-size:12px}
+  thead th{position:sticky;top:0;background:var(--rail);border-bottom:1px solid var(--line);
+           padding:7px 8px;text-align:right;font-weight:600;color:var(--ink2);white-space:nowrap;
+           cursor:pointer;z-index:2}
+  thead th:first-child,thead th.l{text-align:left}
+  thead th.sorted{color:var(--accent)}
+  tbody td{padding:5px 8px;border-bottom:1px solid #1d242e;text-align:right;
+           font-family:var(--mono);font-size:11.5px;white-space:nowrap}
+  tbody td.l{text-align:left;font-family:var(--sans);font-size:12px}
+  tbody tr:hover{background:#171e27}
+  tbody tr.sel{background:#241d0f}
+  tbody tr.bad td{color:var(--dim)}
+  td.struct{width:132px}
+  td.struct svg{width:124px;height:70px;background:#fff;border-radius:5px;display:block}
+  .vio{color:var(--bad);font-size:11px}
+  .frontbadge{display:inline-block;padding:1px 6px;border-radius:999px;background:var(--accent-dk);
+              color:var(--accent);font-size:10.5px}
+  .empty{display:grid;place-items:center;height:100%;color:var(--dim);font-size:13px;
+         text-align:center;padding:30px;line-height:1.7}
+
+  .rgcard{display:inline-block;margin:6px;padding:8px;background:var(--card);
+          border:1px solid var(--line);border-radius:10px;vertical-align:top;width:210px}
+  .rgcard svg{width:194px;height:110px;background:#fff;border-radius:6px}
+  .rgcard .t{font-size:11.5px;color:var(--ink2);margin-top:5px}
+  .rgcard .s{font-size:11px;color:var(--dim);font-family:var(--mono)}
+
+  dialog{background:var(--card);color:var(--ink);border:1px solid var(--line2);border-radius:12px;
+         padding:16px;max-width:620px;width:92vw;box-shadow:var(--shadow)}
+  dialog::backdrop{background:#000a}
+  dialog h3{margin:0 0 8px;font-size:14px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12px;color:var(--ink2)}
+  .kv b{color:var(--ink);font-weight:600}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--card2);
+         border:1px solid var(--line2);border-radius:10px;padding:9px 14px;font-size:12.5px;
+         box-shadow:var(--shadow);z-index:50;max-width:70vw}
+  @media (max-width:900px){
+    .layout{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+    .gutter.v{display:none}
+    .rail{border-right:none;border-bottom:1px solid var(--line);max-height:50vh}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark">⬢</span><span id="brandName">Pareto Forge</span>
+    <span class="tag" id="brandTag">multi-objective molecular design, in the browser</span></div>
+  <div class="spacer"></div>
+  <span class="pill" id="pillEngine">starting the chemistry engine…</span>
+  <span class="pill live" id="pillCount"><b>0</b> candidates</span>
+  <span class="pill" id="pillTime">—</span>
+  <button class="btn" id="btnAbout">About</button>
+</header>
+
+<div class="layout" id="layout">
+  <aside class="rail">
+    <div class="railscroll">
+
+      <!-- ------------------------------------------------ 1 query -->
+      <section class="step">
+        <h2><i>1</i> Starting point <span class="right" id="queryKind"></span></h2>
+        <textarea id="query" spellcheck="false" placeholder="SMILES for the query or seed structures, one per line. A 3D molblock is taken as an experimental pose."></textarea>
+        <div class="btnrow">
+          <button class="btn" id="btnSketch">Draw</button>
+          <button class="btn" id="btnQueryExample">Example</button>
+          <button class="btn" id="btnQueryFile">Open file…</button>
+          <input type="file" id="queryFile" accept=".smi,.txt,.mol,.sdf,.csv" hidden>
+        </div>
+        <div class="qcard" id="qcard" hidden></div>
+        <label class="row"><input type="checkbox" id="use3d"> Use the first structure as a 3D shape query</label>
+        <label class="row"><input type="checkbox" id="useNovelty" checked> Score novelty against these structures</label>
+        <p class="hint">Seeds are where the search starts; the first one is also the
+          reference for <code>Shape</code>, <code>Colour</code> and <code>Sim2D</code>.</p>
+      </section>
+
+      <!-- --------------------------------------------- 2 search space -->
+      <section class="step">
+        <h2><i>2</i> Search space</h2>
+        <div class="strat" id="strategies"></div>
+        <div id="stratOpts"></div>
+        <details id="poolBox">
+          <summary>Fragment pool</summary>
+          <div class="body">
+            <div class="chips" id="poolChips"></div>
+            <p class="hint" id="poolNote"></p>
+            <textarea id="capsText" spellcheck="false" placeholder="Caps, one per line, each with one attachment point: [*:1]C(=O)N"></textarea>
+            <textarea id="linkersText" spellcheck="false" placeholder="Linkers, two attachment points: [*:1]c1ccc([*:2])cc1"></textarea>
+            <div class="btnrow">
+              <button class="btn" id="btnHarvest">Harvest from the library</button>
+              <button class="btn" id="btnPoolReset">Built-in set</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ----------------------------------------------- 3 objectives -->
+      <section class="step">
+        <h2><i>3</i> Objective profile <span class="right" id="profileCount"></span></h2>
+        <div class="modes" id="modes"></div>
+        <div id="modeNote" class="hint"></div>
+        <div id="expressionBox" hidden>
+          <input type="text" id="expression" spellcheck="false" value="qed*3 - 0.4*sync + 0.5*shape">
+          <p class="hint">Arithmetic over property keys, with
+            <code>min max abs exp log sqrt clamp</code>. Higher is better.</p>
+        </div>
+        <div class="chips" id="presets"></div>
+        <div class="curves" id="curves"></div>
+        <div class="btnrow">
+          <button class="btn" id="btnAddProp">Add a property…</button>
+          <button class="btn" id="btnProfileSave">Export</button>
+          <button class="btn" id="btnProfileLoad">Import</button>
+          <input type="file" id="profileFile" accept=".json" hidden>
+        </div>
+      </section>
+
+      <!-- ---------------------------------------------- 4 run settings -->
+      <section class="step">
+        <h2><i>4</i> Run</h2>
+        <div id="settings"></div>
+        <div class="btnrow">
+          <button class="btn primary" id="btnRun" disabled>Design</button>
+          <button class="btn danger" id="btnStop" hidden>Stop</button>
+          <button class="btn" id="btnClear">Clear hits</button>
+        </div>
+        <div class="bar"><i id="bar"></i></div>
+        <div class="runline" id="runline">idle</div>
+      </section>
+
+      <!-- ------------------------------------------------- 5 docking -->
+      <section class="step">
+        <h2><i>5</i> Docking <span class="right">optional</span></h2>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="pdbCode" placeholder="PDB code, e.g. 1OIT" maxlength="8">
+          <button class="btn" id="btnReceptor">Prepare</button>
+        </div>
+        <div class="btnrow">
+          <button class="btn" id="btnReceptorFile">Open a PDB file…</button>
+          <input type="file" id="receptorFile" accept=".pdb,.ent,.pdbqt" hidden>
+        </div>
+        <div id="receptorInfo" class="hint">No receptor. Docking scores the hits you
+          choose, not every candidate — it is far too slow for that.</div>
+        <div class="btnrow">
+          <button class="btn" id="btnDockTop" disabled>Dock the top hits</button>
+          <button class="btn" id="btnDockStop" hidden>Stop docking</button>
+        </div>
+        <div id="dockLine" class="runline" hidden></div>
+      </section>
+
+    </div>
+  </aside>
+
+  <div class="gutter v" id="gutterV"></div>
+
+  <main class="work" id="work">
+    <section class="panewrap">
+      <div class="tabs" id="tabs">
+        <div class="tab on" data-pane="plot">Trade-off</div>
+        <div class="tab" data-pane="parallel">Profile</div>
+        <div class="tab" data-pane="pose">3D</div>
+        <div class="tab" data-pane="rgroups">Series</div>
+        <div class="spacer"></div>
+        <button class="btn" id="btnExportCsv">CSV</button>
+        <button class="btn" id="btnExportSdf">SDF</button>
+      </div>
+      <div class="pane on" data-pane="plot">
+        <div class="axespick">
+          <select id="axisX"></select><select id="axisY"></select>
+          <select id="axisColour"></select>
+        </div>
+        <div class="legend" id="plotLegend"></div>
+        <canvas id="plot"></canvas>
+      </div>
+      <div class="pane" data-pane="parallel"><canvas id="parallel"></canvas></div>
+      <div class="pane" data-pane="pose"><div id="viewer3d"></div></div>
+      <div class="pane" data-pane="rgroups"><div id="rgroups" style="overflow:auto;height:100%;padding:8px"></div></div>
+    </section>
+
+    <div class="gutter h" id="gutterH"></div>
+
+    <section class="tablewrap" id="tablewrap">
+      <div class="empty" id="emptyNote">Nothing yet.<br>
+        Give it a starting point, pick a search space and a profile, then press Design.</div>
+      <table id="table" hidden><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlgAbout"></dialog>
+<dialog id="dlgSketch">
+  <h3>Draw a structure</h3>
+  <div id="jsmeHost" style="width:560px;max-width:86vw;height:340px"></div>
+  <div class="btnrow"><button class="btn primary" id="btnSketchOk">Use it</button>
+    <button class="btn" id="btnSketchCancel">Cancel</button></div>
+</dialog>
+<dialog id="dlgProp">
+  <h3>Add a property to the profile</h3>
+  <div class="chips" id="propChips"></div>
+  <div class="btnrow"><button class="btn" id="btnPropClose">Done</button></div>
+</dialog>
+<dialog id="dlgHit"></dialog>
+
+<script src="vendor/jsme/jsme.nocache.js"></script>
+<script src="vendor/3Dmol-min.js"></script>
+<script src="vendor/RDKit_minimal.js"></script>
+<script src="js/chem.js"></script>
+<script src="js/objectives.js"></script>
+<script src="js/build.js"></script>
+<script src="js/generate.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

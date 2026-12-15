@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "branding": {
+    "title": "Pareto Forge",
+    "subtitle": "multi-objective molecular design, in the browser",
+    "organisation": "",
+    "accent": "#e0a33c"
+  },
+  "defaults": {
+    "preset": "oral",
+    "strategy": "denovo"
+  },
+  "_comment": [
+    "Everything a deployment needs to change lives here; no code edits required.",
+    "branding.accent recolours the interface; branding.organisation appears in the header.",
+    "defaults.preset is one of the profile presets in js/objectives.js.",
+    "Profiles exported from the page load straight back in, so a house profile can be",
+    "kept as a JSON file alongside this one and handed round."
+  ]
+}

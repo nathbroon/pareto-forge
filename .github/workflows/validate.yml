@@ -1,0 +1,46 @@
+name: validate
+
+# The page reimplements a few things RDKit's WebAssembly build does not expose,
+# QED above all, so every push is checked against RDKit itself rather than
+# against stored expectations. The search operators and the page are exercised
+# too: a design tool that quietly emits invalid structures is worse than useless.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install rdkit playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Chemistry, operators, search strategies, and the page
+        run: python tools/ci_check.py
+
+      - name: Screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: /tmp/pf_ui.png
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,23 @@
+[
+ {
+  "id": "cdk2_fragments",
+  "name": "CDK2 fragments",
+  "count": 47,
+  "use": "seeds",
+  "description": "47 purine-like CDK2 fragments (ZINC ids). Small enough to grow from, and the obvious starting point for fragment growing or linking."
+ },
+ {
+  "id": "chembl_series_1017",
+  "name": "ChEMBL series 1017",
+  "count": 1017,
+  "use": "library",
+  "description": "A full congeneric series (ChEMBL assay CHEMBL2321810). Good for screening a profile, and a rich source of harvested R-groups."
+ },
+ {
+  "id": "nci_diverse_300",
+  "name": "NCI diverse 300",
+  "count": 299,
+  "use": "library",
+  "description": "A diverse NCI sample. Harvest from it when you want a fragment pool that is not tied to one series."
+ }
+]

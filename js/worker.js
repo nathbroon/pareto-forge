@@ -1,0 +1,399 @@
+/* The design worker. Everything expensive happens here: RDKit, conformer
+   generation, the shape overlay, and the search itself. The page only sends a
+   job and draws what comes back.
+
+   Scoring is tiered, because the costly parts are not worth spending on every
+   candidate:
+     cheap      properties, QED, alerts, 2D similarity - every candidate
+     conformer  3D shape and pharmacophore overlap - the best of each batch
+     docking    run by the page, on the hits the user asks for
+
+   Copyright (c) 2026 Nathan Brown, Croftware. MIT. */
+
+/* eslint-disable no-restricted-globals */
+const BASE = self.location.href;
+const url = (p) => new URL(p, BASE).href;
+
+importScripts(
+  url('../vendor/RDKit_minimal.js'),
+  url('shape.js'),
+  url('chem.js'),
+  url('objectives.js'),
+  url('build.js'),
+  url('generate.js'),
+);
+
+let oclReady = false;
+function ensureOCL() {
+  if (oclReady) return;
+  importScripts(url('../vendor/openchemlib-full.js'));
+  oclReady = true;
+}
+
+let RDKit = null;
+let builder = null;
+let features = null;
+let qedCtx = { qedParams: null, acceptorQ: null, alertQ: null };
+let reference = null;      // prepared 3D query for the shape overlay
+let queryFp = null;        // Morgan fingerprint of the query, for sim2d
+let startFps = [];         // fingerprints of the starting set, for novelty
+let stopped = false;
+
+const FP_DETAILS = JSON.stringify({ radius: 2, nBits: 2048 });
+
+async function boot() {
+  RDKit = await initRDKitModule({ locateFile: () => url('../vendor/RDKit_minimal.wasm') });
+  features = Chem.compileFeatures(RDKit);
+  builder = Build.makeBuilder(RDKit, {});
+  try {
+    const res = await fetch(url('../data/qed.json'));
+    qedCtx = Chem.makeContext(RDKit, await res.json());
+  } catch (err) {
+    qedCtx = Chem.makeContext(RDKit, null);
+  }
+}
+const booted = boot();
+
+/* ------------------------------------------------------- fingerprints */
+
+function fpOf(mol) {
+  try {
+    return mol.get_morgan_fp_as_uint8array(FP_DETAILS);
+  } catch (err) {
+    return null;
+  }
+}
+
+const POPCOUNT = new Uint8Array(256);
+for (let i = 0; i < 256; i += 1) {
+  POPCOUNT[i] = (i & 1) + POPCOUNT[i >> 1];
+}
+
+function tanimoto(a, b) {
+  if (!a || !b || a.length !== b.length) return 0;
+  let both = 0; let either = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    both += POPCOUNT[a[i] & b[i]];
+    either += POPCOUNT[a[i] | b[i]];
+  }
+  return either ? both / either : 0;
+}
+
+function maxSimilarity(fp, list) {
+  let best = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const t = tanimoto(fp, list[i]);
+    if (t > best) best = t;
+    if (best >= 0.999) break;
+  }
+  return best;
+}
+
+/* ------------------------------------------------------------ 3D tier */
+
+function conformerMolblocks(smiles, nConfs, seed, minimise) {
+  ensureOCL();
+  const mol = OCL.Molecule.fromSmiles(smiles);
+  const generator = new OCL.ConformerGenerator(seed);
+  try {
+    generator.initializeConformers(mol, OCL.ConformerGenerator.STRATEGY_LIKELY_RANDOM, 60, false);
+  } catch (err) {
+    generator.initializeConformers(mol);
+  }
+  const blocks = [];
+  for (let i = 0; i < nConfs; i += 1) {
+    const conf = generator.getNextConformerAsMolecule();
+    if (!conf) break;
+    if (minimise) {
+      try {
+        const ff = new OCL.ForceFieldMMFF94(conf, 'MMFF94s+');
+        ff.minimise();
+      } catch (err) { /* keep the generated geometry */ }
+    }
+    blocks.push(conf.toMolfile());
+  }
+  return blocks;
+}
+
+function molFromBlock(molblock) {
+  return RDKit.get_mol(molblock, JSON.stringify({ sanitize: true, removeHs: false }));
+}
+
+/** Prepare the 3D query the shape tier overlays onto. */
+function setReference(molblock) {
+  const parsed = Chem.parseMolblock(molblock);
+  const mol = molFromBlock(molblock);
+  const feats = Chem.featureIndices(mol, features);
+  const { xyz, types } = Chem.featurePositions(feats, parsed.xyz);
+  const ref = ShapeMath.prepareReference(Chem.heavyCoords(parsed), xyz, types);
+  const counts = {};
+  types.forEach((t) => {
+    counts[Chem.FEATURE_NAMES[t]] = (counts[Chem.FEATURE_NAMES[t]] || 0) + 1;
+  });
+  queryFp = fpOf(mol);
+  mol.delete();
+  reference = { ref };
+  return { nAtoms: parsed.heavy.length, features: counts };
+}
+
+/** 3D shape and colour for one candidate, with its posed molblock. */
+function shapeScore(smiles, settings) {
+  const blocks = conformerMolblocks(
+    smiles, settings.nConfs || 3, settings.seed || 42, !!settings.minimise,
+  );
+  if (!blocks.length) return null;
+  const parsed = Chem.parseMolblock(blocks[0]);
+  const coordSets = blocks.map((b) => Chem.parseMolblock(b).xyz);
+  const mol = molFromBlock(Chem.writeMolblock(parsed, coordSets[0], smiles));
+  if (!mol || !mol.is_valid()) return null;
+  try {
+    const feats = Chem.featureIndices(mol, features);
+    let best = null;
+    coordSets.forEach((coords) => {
+      const heavy = Chem.heavyCoords(parsed, coords);
+      const { xyz, types } = Chem.featurePositions(feats, coords);
+      const res = ShapeMath.alignConformer(
+        reference.ref, heavy, xyz, types, settings.optParam, settings.maxEvals || 200,
+      );
+      const combined = res.shape + 0.5 * res.colour;
+      if (!best || combined > best.combined) best = { combined, res, coords };
+    });
+    const posed = ShapeMath.poseCoordinates(
+      best.coords, best.res.frame, best.res.rot, best.res.shift, reference.ref.frame,
+    );
+    return {
+      shape: best.res.shape,
+      colour: best.res.colour,
+      molblock: Chem.writeMolblock(parsed, posed, smiles),
+      nConfs: coordSets.length,
+    };
+  } catch (err) {
+    return null;
+  } finally {
+    mol.delete();
+  }
+}
+
+/* ------------------------------------------------------------- scoring */
+
+let job = null;   // { profile, model, settings, strategy, input, params }
+
+function scoreSmiles(smiles) {
+  let mol = null;
+  try {
+    mol = RDKit.get_mol(smiles);
+    if (!mol || !mol.is_valid()) return null;
+    const props = Chem.cheapProperties(mol, qedCtx);
+    const fp = fpOf(mol);
+    if (queryFp) props.sim2d = tanimoto(fp, queryFp);
+    if (startFps.length) props.novelty = 1 - maxSimilarity(fp, startFps);
+    return { smiles, props, fp };
+  } catch (err) {
+    return null;
+  } finally {
+    if (mol) mol.delete();
+  }
+}
+
+function applyModel(cand) {
+  const res = Objectives.scoreOne(cand.props, job.profile, job.model);
+  cand.score = res.score;
+  cand.terms = res.terms;
+  cand.ok = res.ok;
+  cand.violations = res.violations;
+  cand.worstKey = res.worstKey;
+  cand.sd = res.sd;
+  return cand;
+}
+
+/** Score a batch: cheap tier for all, 3D for the most promising if the
+ *  profile asks for shape or colour. */
+function scoreBatch(list) {
+  const out = [];
+  const seen = new Set();
+  list.forEach((smiles) => {
+    if (seen.has(smiles)) return;
+    seen.add(smiles);
+    const c = scoreSmiles(smiles);
+    if (c) out.push(applyModel(c));
+  });
+  const wants3d = job.profile.some((s) => s.use && (s.key === 'shape' || s.key === 'colour'));
+  if (wants3d && reference) {
+    const k = Math.max(1, Math.min(out.length, job.settings.shapeTop || 25));
+    const order = out.slice().sort((a, b) => b.score - a.score).slice(0, k);
+    order.forEach((c) => {
+      if (stopped) return;
+      const s = shapeScore(c.smiles, job.settings);
+      if (s) {
+        c.props.shape = s.shape;
+        c.props.colour = s.colour;
+        c.molblock = s.molblock;
+        c.nConfs = s.nConfs;
+        applyModel(c);
+      } else {
+        c.props.shape = 0;
+        c.props.colour = 0;
+        applyModel(c);
+      }
+    });
+    /* candidates that never reached the 3D tier are marked, not scored as
+       zero, so the table can say so rather than implying a bad overlay */
+    out.forEach((c) => { if (c.props.shape === undefined) c.tier = 'cheap'; });
+  }
+  return out;
+}
+
+function bestOf(list, n) {
+  const ranked = Objectives.rankAll(list.slice(), job.profile, job.model);
+  return ranked.slice(0, n);
+}
+
+/* ------------------------------------------------------------- the run */
+
+function buildInput(msg) {
+  const input = Object.assign({}, msg.input);
+  input.caps = (input.caps && input.caps.length) ? input.caps : Build.BUILTIN_CAPS;
+  input.linkers = (input.linkers && input.linkers.length) ? input.linkers : Build.BUILTIN_LINKERS;
+  input.transforms = (input.transforms && input.transforms.length)
+    ? input.transforms : Build.TRANSFORMS;
+  return input;
+}
+
+async function run(msg) {
+  stopped = false;
+  job = {
+    profile: msg.profile,
+    model: msg.model.mode === 'expression'
+      ? Object.assign({}, msg.model, {
+        expression: Objectives.compileExpression(msg.model.expressionSource || '0'),
+      })
+      : msg.model,
+    settings: msg.settings || {},
+    strategy: msg.strategy,
+  };
+  const strategy = Generate.STRATEGIES[msg.strategy];
+  if (!strategy) throw new Error(`Unknown strategy "${msg.strategy}".`);
+  const input = buildInput(msg);
+
+  /* fingerprints of the starting set, so novelty means "away from here" */
+  startFps = [];
+  if (msg.settings.noveltyFrom && msg.settings.noveltyFrom.length) {
+    msg.settings.noveltyFrom.slice(0, 500).forEach((s) => {
+      let m = null;
+      try {
+        m = RDKit.get_mol(s);
+        if (m && m.is_valid()) startFps.push(fpOf(m));
+      } catch (err) { /* skip */ } finally { if (m) m.delete(); }
+    });
+  }
+
+  const rnd = Generate.mulberry32(msg.settings.seed || 42);
+  const ctx = {
+    builder, input, params: msg.params || {}, rnd, best: bestOf, RDKit,
+  };
+  const gen = strategy.run(ctx);
+  let sendBack;
+  let total = 0;
+  let step = gen.next();
+  const started = Date.now();
+  while (!step.done) {
+    if (stopped) break;
+    const req = step.value || {};
+    let scored = [];
+    if (req.propose && req.propose.length) {
+      scored = scoreBatch(req.propose);
+      total += scored.length;
+    }
+    const top = scored.length ? bestOf(scored, 1)[0] : null;
+    self.postMessage({
+      type: 'progress',
+      stage: req.stage || '',
+      done: req.done || 0,
+      totalSteps: req.total || 0,
+      scored: total,
+      seconds: (Date.now() - started) / 1000,
+      bestScore: top ? top.score : null,
+    });
+    /* let the event loop run so a stop message can land */
+    await new Promise((r) => setTimeout(r, 0));
+    sendBack = scored;
+    step = gen.next(sendBack);
+  }
+  const all = step.value || [];
+  const keep = Objectives.rankAll(all, job.profile, job.model)
+    .slice(0, msg.settings.keep || 2000);
+  self.postMessage({
+    type: 'done',
+    stopped,
+    scored: total,
+    seconds: (Date.now() - started) / 1000,
+    results: keep.map((c) => ({
+      smiles: c.smiles,
+      props: c.props,
+      score: c.score,
+      terms: c.terms,
+      ok: c.ok,
+      violations: c.violations,
+      front: c.front,
+      crowd: c.crowd === Infinity ? null : c.crowd,
+      rank: c.rank,
+      sd: c.sd,
+      tier: c.tier,
+      molblock: c.molblock,
+    })),
+  });
+}
+
+self.onmessage = async (event) => {
+  const msg = event.data;
+  if (msg.cmd === 'stop') { stopped = true; return; }
+  await booted;
+  try {
+    switch (msg.cmd) {
+      case 'init':
+        self.postMessage({ type: 'ready', version: RDKit.version() });
+        break;
+      case 'reference':
+        self.postMessage({ type: 'reference', info: setReference(msg.molblock) });
+        break;
+      case 'conformer': {
+        const blocks = conformerMolblocks(msg.smiles, msg.nConfs || 1, msg.seed || 42, true);
+        self.postMessage({ type: 'conformer', id: msg.id, molblock: blocks[0] || '' });
+        break;
+      }
+      case 'harvest': {
+        const pools = builder.harvest(msg.smilesList, msg.limits);
+        self.postMessage({ type: 'harvest', pools });
+        break;
+      }
+      case 'canon': {
+        const out = msg.smilesList.map((s) => builder.canon(s));
+        self.postMessage({ type: 'canon', id: msg.id, smiles: out });
+        break;
+      }
+      case 'score': {
+        /* one-off rescoring of a set already in hand, after a profile edit */
+        job = {
+          profile: msg.profile,
+          model: msg.model.mode === 'expression'
+            ? Object.assign({}, msg.model, {
+              expression: Objectives.compileExpression(msg.model.expressionSource || '0'),
+            })
+            : msg.model,
+          settings: msg.settings || {},
+        };
+        const cands = msg.candidates.map((c) => applyModel(c));
+        const ranked = Objectives.rankAll(cands, job.profile, job.model);
+        self.postMessage({ type: 'rescored', results: ranked });
+        break;
+      }
+      case 'run':
+        await run(msg);
+        break;
+      default:
+        break;
+    }
+  } catch (err) {
+    self.postMessage({ type: 'error', error: err && err.message ? err.message : String(err) });
+  }
+};
