@@ -201,6 +201,7 @@ function applyModel(cand) {
   cand.terms = res.terms;
   cand.ok = res.ok;
   cand.violations = res.violations;
+  cand.pending = res.pending;
   cand.worstKey = res.worstKey;
   cand.sd = res.sd;
   return cand;
@@ -239,6 +240,8 @@ function scoreBatch(list) {
     /* candidates that never reached the 3D tier are marked, not scored as
        zero, so the table can say so rather than implying a bad overlay */
     out.forEach((c) => { if (c.props.shape === undefined) c.tier = 'cheap'; });
+  } else if (wants3d && !reference) {
+    throw new Error('Shape or Colour is being scored but no 3D query was prepared.');
   }
   return out;
 }
@@ -335,6 +338,7 @@ async function run(msg) {
       ok: c.ok,
       violations: c.violations,
       front: c.front,
+      pending: c.pending,
       crowd: c.crowd === Infinity ? null : c.crowd,
       rank: c.rank,
       sd: c.sd,

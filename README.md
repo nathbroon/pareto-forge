@@ -73,7 +73,11 @@ Three objectives are costly, so they are tiered:
 
 * **3D shape and pharmacophore overlap** against the query — conformers from
   OpenChemLib, Gaussian overlay as in shape-it — computed for the best of each
-  batch rather than every candidate.
+  batch rather than every candidate. Ticking "use the first structure as a 3D
+  shape query" puts Shape and Colour in the profile, and a run that scores them
+  waits for the reference conformer before it starts. A candidate that never
+  reached the 3D tier is scored on the objectives it does have and ranked below
+  the ones that were overlaid, rather than being given a zero it never earned.
 * **Docking** with AutoDock Vina, run on the hits you choose, never on the whole
   population: it is far too slow for that, and pretending otherwise would be
   dishonest about what a browser can do.
@@ -101,7 +105,14 @@ it works in Firefox and Safari, and on a phone it is cramped but usable.
 
 Docking needs `SharedArrayBuffer`, which browsers only grant to cross-origin
 isolated pages. `coi-serviceworker.js` arranges that on static hosts such as
-GitHub Pages; the first load installs it and reloads once.
+GitHub Pages; the first load installs it and reloads once. Where that cannot
+happen — a host that forbids service workers, for instance — the docking panel
+says so instead of failing later, and the rest of the app is unaffected.
+
+Fetching a receptor by its PDB code is the one outside request the page makes.
+A host that blocks it will say so; download the `.pdb` yourself and open it with
+the file button, and everything after that runs locally. A few entries have no
+legacy `.pdb` file at all and are mmCIF only, which the panel reports as such.
 
 ## Why the tiers matter
 

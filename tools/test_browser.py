@@ -97,6 +97,30 @@ def main():
         page.wait_for_timeout(2500)
         check('probability model keeps the table', page.eval_on_selector_all('#tbody tr', 'e => e.length') > 5)
 
+        print('\n3D tier: ticking the box and running straight away')
+        page.evaluate("""() => {
+            document.querySelector('#query').value = 'CCOc1ccc(C(=O)NC)cc1';
+            document.querySelector('#query').dispatchEvent(new Event('input'));
+        }""")
+        page.click('.scard[data-id=grow]')
+        page.check('#use3d')
+        page.click('#btnRun')      # no pause: the reference must be waited for
+        page.wait_for_function("document.querySelector('#runline').textContent.startsWith('done')",
+                               timeout=300000)
+        three_d = page.evaluate("""() => {
+            const hdr = [...document.querySelectorAll('#thead th')].map((t) => t.textContent);
+            const col = hdr.indexOf('Shape');
+            const rows = [...document.querySelectorAll('#tbody tr')].slice(0, 5)
+              .map((r) => [...r.querySelectorAll('td')].map((t) => t.textContent.trim()));
+            return { col, vals: rows.map((r) => (col >= 0 ? r[col] : null)) };
+        }""")
+        check('ticking the 3D box puts Shape in the profile', three_d['col'] > 0, three_d)
+        good = [v for v in three_d['vals'] if v not in (None, '', '—')]
+        check('the top hits carry real shape scores',
+              len(good) >= 3 and all(float(v) > 0 for v in good), three_d['vals'])
+        check('3D-scored hits rank above ones that never reached the tier',
+              three_d['vals'][0] not in (None, '', '—'), three_d['vals'])
+
         print('\nplots and panes')
         page.click('.tab[data-pane=parallel]')
         page.wait_for_timeout(600)

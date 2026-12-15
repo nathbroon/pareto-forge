@@ -121,6 +121,16 @@ async function boot() {
   buildAxes();
   wire();
 
+  if (typeof SharedArrayBuffer !== 'function' || self.crossOriginIsolated === false) {
+    $('#receptorInfo').innerHTML = '<b>Docking is not available on this copy of the page.</b>'
+      + ' Vina needs cross-origin isolation, which needs COOP and COEP headers or the'
+      + ' service worker that stands in for them. Everything else works; for docking,'
+      + ' use the GitHub Pages copy or serve the repository yourself.';
+    $('#pdbCode').disabled = true;
+    $('#btnReceptor').disabled = true;
+    $('#btnReceptorFile').disabled = true;
+  }
+
   S.worker = new Worker('js/worker.js');
   S.worker.onmessage = onWorker;
   S.worker.postMessage({ cmd: 'init' });
@@ -144,11 +154,13 @@ function onWorker(ev) {
     case 'reference':
       S.queryInfo = m.info;
       renderQueryCard();
+      if (S.refResolve) { S.refResolve(m.info); S.refResolve = null; }
       break;
     case 'conformer':
       S.queryMolblock = m.molblock;
-      if (m.id === 'query' && S.queryMolblock) {
-        S.worker.postMessage({ cmd: 'reference', molblock: S.queryMolblock });
+      if (m.id === 'query') {
+        if (S.queryMolblock) S.worker.postMessage({ cmd: 'reference', molblock: S.queryMolblock });
+        else if (S.refReject) { S.refReject(new Error('no conformer')); S.refReject = null; }
       }
       break;
     case 'harvest': onHarvest(m.pools); break;
@@ -555,17 +567,43 @@ function renderQueryCard() {
   mol.delete();
 }
 
+/** Build the 3D reference the shape overlay needs, and resolve once the
+ *  worker confirms it. A run that scores Shape or Colour waits on this: if it
+ *  did not, the job would reach the worker before the reference did and every
+ *  overlay would come back empty, which looks exactly like a broken feature. */
 function prepareQuery3D() {
   const text = $('#query').value.trim();
-  if (!text) return;
-  if (isMolblock(text)) {
-    S.queryMolblock = text;
-    S.worker.postMessage({ cmd: 'reference', molblock: text });
-  } else {
-    S.worker.postMessage({
-      cmd: 'conformer', id: 'query', smiles: queryLines()[0], nConfs: 1,
-      seed: S.settings.seed || 42,
-    });
+  if (!text) return Promise.reject(new Error('no starting structure'));
+  if (S.refPending) return S.refPending;
+  S.refPending = new Promise((resolve, reject) => {
+    S.refResolve = (info) => { S.refPending = null; resolve(info); };
+    S.refReject = (err) => { S.refPending = null; reject(err); };
+    setTimeout(() => {
+      if (S.refReject) { S.refReject(new Error('3D query timed out')); S.refReject = null; }
+    }, 60000);
+    if (isMolblock(text)) {
+      S.queryMolblock = text;
+      S.worker.postMessage({ cmd: 'reference', molblock: text });
+    } else {
+      S.worker.postMessage({
+        cmd: 'conformer', id: 'query', smiles: queryLines()[0], nConfs: 1,
+        seed: S.settings.seed || 42,
+      });
+    }
+  });
+  return S.refPending;
+}
+
+/** Shape and Colour only mean anything with a 3D query, so the two are kept
+ *  together: ticking the box puts them in the profile, and scoring them turns
+ *  the box on. */
+function ensureShapeObjectives() {
+  const add = ['shape', 'colour'].filter((k) => !S.profile.some((p) => p.key === k));
+  if (add.length) {
+    S.profile = S.profile.concat(Objectives.buildProfile(add, null, Chem.PROPERTY_LABELS));
+    renderCurves();
+    buildAxes();
+    save();
   }
 }
 
@@ -661,11 +699,28 @@ function validate(input) {
   return null;
 }
 
-function run() {
+async function run() {
   const input = gatherInput();
   const problem = validate(input);
   if (problem) { toast(problem, true); return; }
-  if ($('#use3d').checked && !S.queryInfo) prepareQuery3D();
+  const wants3d = S.profile.some((p) => p.use && (p.key === 'shape' || p.key === 'colour'));
+  if (wants3d) {
+    if (!$('#use3d').checked) $('#use3d').checked = true;
+    if (!S.queryInfo) {
+      $('#runline').textContent = 'building the 3D query…';
+      $('#btnRun').disabled = true;
+      try {
+        await prepareQuery3D();
+      } catch (err) {
+        $('#btnRun').disabled = false;
+        $('#runline').textContent = 'idle';
+        toast('Could not build a 3D conformer for the query, so Shape and Colour'
+          + ' cannot be scored. Paste a 3D molblock, or drop those two objectives.', true);
+        return;
+      }
+      $('#btnRun').disabled = false;
+    }
+  }
   S.running = true;
   $('#btnRun').hidden = true;
   $('#btnStop').hidden = false;
@@ -823,7 +878,10 @@ function renderTable() {
     });
     const notes = [];
     if (!c.ok) notes.push(`<span class="vio">fails ${c.violations.join(', ')}</span>`);
-    if (c.tier === 'cheap') notes.push('<span style="color:var(--dim)">no 3D</span>');
+    if (c.pending && c.pending.length) {
+      notes.push(`<span style="color:var(--dim)">${c.pending.join(' and ')} not computed`
+        + ' — scored on the rest</span>');
+    }
     tr.append(el('td', { class: 'l' }, notes.join(' ')));
     tbody.append(tr);
   });
@@ -1478,7 +1536,15 @@ function about() {
 
 function wire() {
   $('#query').addEventListener('input', () => { renderQueryCard(); save(); });
-  $('#use3d').addEventListener('change', (e) => { if (e.target.checked) prepareQuery3D(); });
+  $('#use3d').addEventListener('change', (e) => {
+    if (!e.target.checked) return;
+    ensureShapeObjectives();
+    $('#queryKind').textContent = 'building the 3D query…';
+    prepareQuery3D().then(
+      () => toast('3D query ready. Shape and Colour are now in the profile.'),
+      () => toast('Could not build a 3D conformer for that structure.', true),
+    );
+  });
   $('#btnQueryExample').onclick = () => {
     $('#query').value = EXAMPLE;
     renderQueryCard();
@@ -1552,13 +1618,27 @@ function wire() {
   $('#btnReceptor').onclick = async () => {
     const code = $('#pdbCode').value.trim().toUpperCase();
     if (!/^[0-9A-Z]{4}$/.test(code)) { toast('A PDB code is four characters.', true); return; }
+    $('#receptorInfo').textContent = `fetching ${code}…`;
+    let res = null;
     try {
-      $('#receptorInfo').textContent = `fetching ${code}…`;
-      const text = await (await fetch(`https://files.rcsb.org/download/${code}.pdb`)).text();
-      await prepareReceptor(text, code);
+      res = await fetch(`https://files.rcsb.org/download/${code}.pdb`);
     } catch (err) {
-      $('#receptorInfo').textContent = 'Could not fetch that structure. Open a local PDB file instead.';
+      /* a blocked request and a dead network look the same from here, so say
+         what is actually true: the page could not reach the PDB at all */
+      $('#receptorInfo').innerHTML = 'This copy of the page cannot reach files.rcsb.org'
+        + ' — either there is no network, or the host blocks outside requests'
+        + ' (the hosted artifact copy does). Download the PDB file and open it below;'
+        + ' everything after that runs here.';
+      return;
     }
+    if (!res.ok) {
+      $('#receptorInfo').textContent = res.status === 404
+        ? `The PDB has no legacy .pdb file for ${code} — some entries are mmCIF only.`
+          + ' Download the structure and open it below.'
+        : `The PDB returned ${res.status} for ${code}.`;
+      return;
+    }
+    await prepareReceptor(await res.text(), code);
   };
   $('#btnReceptorFile').onclick = () => $('#receptorFile').click();
   $('#receptorFile').onchange = async (e) => {

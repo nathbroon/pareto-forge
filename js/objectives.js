@@ -215,6 +215,10 @@ function desirabilityScore(props, profile, mode) {
   const d = {};
   profile.forEach((spec) => {
     if (!spec.use) return;
+    /* a property that has not been computed yet - a candidate that never
+       reached the 3D tier - is left out of the score rather than counted as a
+       zero, which would say the overlay was bad when it was never tried */
+    if (props[spec.key] === undefined) return;
     const di = desirability(props[spec.key], spec);
     d[spec.key] = di;
     const w = Number(spec.weight) || 0;
@@ -241,6 +245,7 @@ function probabilisticScore(props, profile) {
   const terms = {};
   profile.forEach((spec) => {
     if (!spec.use) return;
+    if (props[spec.key] === undefined) return;
     const p = chanceInRange(props[spec.key], spec);
     terms[spec.key] = p;
     const w = Number(spec.weight) || 0;
@@ -482,7 +487,12 @@ function crowding(vectors, idx) {
  *  it falls back to the geometric score for display. */
 function scoreOne(props, profile, model) {
   const hard = [];
-  profile.forEach((spec) => { if (!feasible(props[spec.key], spec)) hard.push(spec.key); });
+  const pending = [];
+  profile.forEach((spec) => {
+    if (spec.use && props[spec.key] === undefined) pending.push(spec.key);
+    if (props[spec.key] === undefined) return;
+    if (!feasible(props[spec.key], spec)) hard.push(spec.key);
+  });
   let out;
   switch (model.mode) {
     case 'probabilistic': out = probabilisticScore(props, profile); break;
@@ -496,6 +506,7 @@ function scoreOne(props, profile, model) {
     default: out = desirabilityScore(props, profile, 'geometric');
   }
   out.violations = hard;
+  out.pending = pending;
   out.ok = hard.length === 0;
   return out;
 }
@@ -504,8 +515,15 @@ function scoreOne(props, profile, model) {
  *  by front and crowding distance. Writes `rank`, `front` and `crowd` onto
  *  each candidate and returns the same array sorted. */
 function rankAll(cands, profile, model) {
-  const feasibleSet = cands.filter((c) => c.ok);
+  /* Three bands, in order: fully scored and feasible, feasible but still
+     missing a costly objective, and anything that breaks a hard filter. A
+     candidate that has not been through the 3D tier cannot be compared with
+     one that has, so it waits its turn rather than being mixed in. */
+  const complete = (c) => !c.pending || !c.pending.length;
+  const feasibleSet = cands.filter((c) => c.ok && complete(c));
+  const partial = cands.filter((c) => c.ok && !complete(c));
   const broken = cands.filter((c) => !c.ok);
+  partial.sort((a, b) => b.score - a.score);
   if (model.mode === 'pareto') {
     const vectors = feasibleSet.map((c) => objectiveVector(c.props, profile));
     const { rank, fronts } = paretoFronts(vectors);
@@ -522,7 +540,7 @@ function rankAll(cands, profile, model) {
     feasibleSet.sort((a, b) => b.score - a.score);
   }
   broken.sort((a, b) => (a.violations.length - b.violations.length) || (b.score - a.score));
-  const all = feasibleSet.concat(broken);
+  const all = feasibleSet.concat(partial, broken);
   all.forEach((c, i) => { c.rank = i + 1; });
   return all;
 }
