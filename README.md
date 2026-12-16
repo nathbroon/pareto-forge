@@ -113,6 +113,12 @@ There are two kinds, and they are deliberately not interchangeable:
   as cartoon and the co-crystallised ligand as a reference. The `dock` button on
   a row docks that one structure and puts the pose in the panel.
 
+Both kinds can draw the **pharmacophore** as well as the structures: the `pharm`
+button puts the feature points on screen — donor, acceptor, cation, anion and
+ring centroid, in the same five types the Colour score is scored on — hollow for
+the reference and solid for a hit, so a feature that matches reads as a solid
+sphere sitting inside an open one, and one that does not stands on its own.
+
 Keeping them apart is the point: a docked pose and a shape overlay are different
 conformers found by different methods in different coordinate frames, and laying
 one over the other would look like a comparison while meaning nothing. Each panel

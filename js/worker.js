@@ -133,7 +133,26 @@ function setReference(molblock) {
   queryFp = fpOf(mol);
   mol.delete();
   reference = { ref };
-  return { nAtoms: parsed.heavy.length, features: counts };
+  /* the feature points go back as well as their tally: the viewer draws them
+     as the pharmacophore, which is the thing the colour score is scoring */
+  return {
+    nAtoms: parsed.heavy.length,
+    features: counts,
+    points: featureList(xyz, types),
+  };
+}
+
+/** Feature points as a plain list the page can draw: type, name, position. */
+function featureList(xyz, types) {
+  const out = [];
+  for (let i = 0; i < types.length; i += 1) {
+    out.push({
+      t: types[i],
+      name: Chem.FEATURE_NAMES[types[i]],
+      x: xyz[3 * i], y: xyz[3 * i + 1], z: xyz[3 * i + 2],
+    });
+  }
+  return out;
 }
 
 /** 3D shape and colour for one candidate, with its posed molblock. */
@@ -161,11 +180,13 @@ function shapeScore(smiles, settings) {
     const posed = ShapeMath.poseCoordinates(
       best.coords, best.res.frame, best.res.rot, best.res.shift, reference.ref.frame,
     );
+    const posedFeatures = Chem.featurePositions(feats, posed);
     return {
       shape: best.res.shape,
       colour: best.res.colour,
       molblock: Chem.writeMolblock(parsed, posed, smiles),
       nConfs: coordSets.length,
+      points: featureList(posedFeatures.xyz, posedFeatures.types),
     };
   } catch (err) {
     return null;
@@ -229,6 +250,7 @@ function scoreBatch(list) {
         c.props.shape = s.shape;
         c.props.colour = s.colour;
         c.molblock = s.molblock;
+        c.points = s.points;
         c.nConfs = s.nConfs;
         applyModel(c);
       } else {
@@ -355,6 +377,7 @@ async function run(msg) {
       sd: c.sd,
       tier: c.tier,
       molblock: c.molblock,
+      points: c.points,
     })),
   });
 }

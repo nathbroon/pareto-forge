@@ -25,6 +25,17 @@ const VIEWER_COLOURS = [
 ];
 const REFERENCE_COLOUR = { name: 'greenCarbon', hex: '#44a86a' };
 
+/* Pharmacophore features, in the order js/chem.js types them. These are what
+   the Colour score is scoring, so the viewer can draw them: the reference's as
+   open spheres, a hit's as solid ones, and overlapping pairs read at a glance. */
+const FEATURE_STYLE = [
+  { name: 'donor', hex: '#4f8cff', radius: 0.55 },
+  { name: 'acceptor', hex: '#e2695f', radius: 0.55 },
+  { name: 'cation', hex: '#9b8cf0', radius: 0.6 },
+  { name: 'anion', hex: '#f2a35c', radius: 0.6 },
+  { name: 'ring', hex: '#56c878', radius: 0.8 },
+];
+
 const PANEL_KINDS = {
   overlay: {
     label: 'Shape overlay',
@@ -109,6 +120,7 @@ const Viewers = (() => {
       touched: Date.now(),
       style: 'stick',
       showHs: false,
+      showFeat: false,
       viewer: null,
       popup: null,
       ping: null,
@@ -136,6 +148,7 @@ const Viewers = (() => {
         <button class="pbtn" data-act="add" title="Add structures to this panel">add</button>
         <button class="pbtn" data-act="style" title="Drawing style">sticks</button>
         <button class="pbtn" data-act="hs" title="Show hydrogens">H</button>
+        <button class="pbtn" data-act="feat" title="Show the pharmacophore features">pharm</button>
         <button class="pbtn" data-act="fit" title="Fit the view to what is shown">fit</button>
         <button class="pbtn" data-act="left" title="Move this panel earlier">◀</button>
         <button class="pbtn" data-act="right" title="Move this panel later">▶</button>
@@ -161,6 +174,11 @@ const Viewers = (() => {
     act('hs', (e) => {
       panel.showHs = !panel.showHs;
       e.target.classList.toggle('on', panel.showHs);
+      draw(panel);
+    });
+    act('feat', (e) => {
+      panel.showFeat = !panel.showFeat;
+      e.target.classList.toggle('on', panel.showFeat);
       draw(panel);
     });
     act('left', () => move(panel, -1));
@@ -289,6 +307,7 @@ const Viewers = (() => {
       }
       try { ligandIds.push(model.getID()); } catch (err) { /* older build */ }
       model.setStyle(selectionFor(panel), styleFor(panel, item));
+      if (panel.showFeat && item.points) drawFeatures(v, item);
     });
     if (drew) {
       /* fit to the ligands when there is also a receptor, which would
@@ -298,9 +317,43 @@ const Viewers = (() => {
         try { v.zoomTo({ model: ligandIds }); zoomed = true; } catch (err) { zoomed = false; }
       }
       if (!zoomed) { try { v.zoomTo(); } catch (err) { /* nothing to fit */ } }
+      /* a shade closer than the exact fit: a wide, short panel otherwise
+         leaves the molecule small in the middle */
+      try { v.zoom(1.15); } catch (err) { /* fine */ }
       v.render();
     }
     legend(panel);
+  }
+
+  /** Feature spheres: hollow for the reference, solid for a hit, so an overlap
+   *  shows as a solid sphere sitting inside an open one. */
+  function drawFeatures(v, item) {
+    const open = item.role === 'reference' || item.role === 'receptor';
+    item.points.forEach((pt) => {
+      const def = FEATURE_STYLE[pt.t] || FEATURE_STYLE[0];
+      try {
+        v.addSphere({
+          center: { x: pt.x, y: pt.y, z: pt.z },
+          radius: open ? def.radius * 1.25 : def.radius,
+          color: def.hex,
+          alpha: open ? 0.22 : 0.6,
+          wireframe: open,
+        });
+      } catch (err) { /* older 3Dmol */ }
+    });
+  }
+
+  function featureKey(panel) {
+    const seen = new Map();
+    panel.items.filter((i) => i.visible && i.points).forEach((i) => {
+      i.points.forEach((pt) => seen.set(pt.t, (seen.get(pt.t) || 0) + 1));
+    });
+    if (!seen.size) return '';
+    return `<div class="pfeat">${[...seen.entries()].sort((a, b) => a[0] - b[0])
+      .map(([t, n]) => {
+        const def = FEATURE_STYLE[t] || FEATURE_STYLE[0];
+        return `<span><i style="background:${def.hex}"></i>${def.name} ${n}</span>`;
+      }).join('')}</div>`;
   }
 
   function selectionFor(panel) {
@@ -333,7 +386,8 @@ const Viewers = (() => {
     note.innerHTML = '';
     const shown = panel.items.filter((i) => i.visible).length;
     list.innerHTML = `<div class="pcount">${shown} of ${panel.items.length} shown`
-      + `${panel.popup ? ' · in its own window' : ''}</div>`;
+      + `${panel.popup ? ' · in its own window' : ''}</div>`
+      + (panel.showFeat ? featureKey(panel) : '');
     panel.items.forEach((item) => {
       const row = document.createElement('div');
       row.className = `pitem${item.visible ? '' : ' off'}`;
@@ -405,11 +459,13 @@ const Viewers = (() => {
         kind: panel.kind,
         style: panel.style,
         showHs: panel.showHs,
+        showFeat: panel.showFeat,
         background: bg(),
         theme: document.documentElement.dataset.theme || 'dark',
         items: panel.items.map((i) => ({
           key: i.key, label: i.label, sub: i.sub, role: i.role,
           colour: i.colour, data: i.data, format: i.format, visible: i.visible,
+          points: i.points || null,
         })),
       }, window.location.origin);
     } catch (err) { /* the window went away */ }

@@ -141,6 +141,7 @@ async function boot() {
   Viewers.init($('#dock'), $('#pstrip'), {
     onCount: (n) => {
       $('#dockwrap').hidden = n === 0;
+      $('#gutterD').hidden = n === 0;
       $('#dockCount').textContent = n ? `${n} panel${n > 1 ? 's' : ''}` : '';
       setTimeout(() => { drawPlot(); drawParallel(); Viewers.resizeAll(); }, 30);
     },
@@ -186,6 +187,7 @@ function onWorker(ev) {
     case 'done': onDone(m); break;
     case 'reference':
       S.queryInfo = m.info;
+      S.queryPoints = m.info.points || null;
       renderQueryCard();
       if (S.refResolve) { S.refResolve(m.info); S.refResolve = null; }
       break;
@@ -826,7 +828,7 @@ function rescore() {
   /* the worker scores properties; the 3D data belongs to the page and would be
      lost on the round trip, so it is held here and put back */
   S.carry = new Map(S.results.map((c) => [c.smiles, {
-    molblock: c.molblock, dockPose: c.dockPose,
+    molblock: c.molblock, dockPose: c.dockPose, points: c.points,
   }]));
   S.worker.postMessage({
     cmd: 'score',
@@ -1305,6 +1307,7 @@ function overlayReference() {
     sub: 'shape query',
     data: S.queryMolblock,
     format: 'sdf',
+    points: S.queryPoints || null,
   };
 }
 
@@ -1393,6 +1396,7 @@ function showInWindow(kind, c) {
       sub: `shape ${fmt(c.props.shape, 3)}`,
       data: c.molblock,
       format: 'sdf',
+      points: c.points || null,
     });
     return;
   }
@@ -1418,6 +1422,7 @@ function onOverlayResult(m) {
     return;
   }
   c.molblock = m.result.molblock;
+  c.points = m.result.points;
   c.props.shape = m.result.shape;
   c.props.colour = m.result.colour;
   const win = Viewers.list().find((w) => w.id === winId)
@@ -1429,6 +1434,7 @@ function onOverlayResult(m) {
     sub: `shape ${fmt(c.props.shape, 3)}`,
     data: c.molblock,
     format: 'sdf',
+    points: c.points || null,
   });
   rescore();
 }
@@ -1815,6 +1821,7 @@ function about() {
       <span>Chemistry</span><b>RDKit MinimalLib (WASM)</b>
       <span>Conformers</span><b>OpenChemLib, MMFF94s+</b>
       <span>3D overlay</span><b>Gaussian shape and pharmacophore, as in shape-it</b>
+      <span>Feature types</span><b>donor, acceptor, cation, anion, ring centroid</b>
       <span>Docking</span><b>AutoDock Vina 1.2.3 (WASM), optional</b>
       <span>Fragmentation</span><b>RDKit MMPA; joins by molzip</b>
       <span>De novo</span><b>graph genetic algorithm, after CoG (Brown, 2003)</b>
@@ -1993,7 +2000,12 @@ function wire() {
       node.setPointerCapture(e.pointerId);
       node.classList.add('dragging');
       const move = (ev) => {
-        if (axis === 'v') {
+        if (axis === 'd') {
+          const work = $('#work').getBoundingClientRect();
+          const pct = Math.max(18, Math.min(72, ((work.bottom - ev.clientY) / work.height) * 100));
+          document.documentElement.style.setProperty('--dock-size', `${pct}%`);
+          Viewers.resizeAll();
+        } else if (axis === 'v') {
           const w = Math.max(300, Math.min(640, ev.clientX));
           document.documentElement.style.setProperty('--rail-w', `${w}px`);
         } else {
@@ -2015,6 +2027,7 @@ function wire() {
   };
   drag($('#gutterV'), 'v');
   drag($('#gutterH'), 'h');
+  drag($('#gutterD'), 'd');
   window.addEventListener('resize', () => { drawPlot(); drawParallel(); renderCurves(); });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !S.running) run();

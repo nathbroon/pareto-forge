@@ -88,7 +88,7 @@
   .work{display:flex;flex-direction:column;min-height:0;position:relative}
   .panewrap{flex:0 0 var(--viewer-h,42%)}
   .work>.gutter.h{flex:none;height:6px}
-  .dockwrap{flex:0 0 var(--dock-size,34%)}
+  .dockwrap{flex:0 0 var(--dock-size,46%);min-height:230px}
   .tablewrap{flex:1 1 auto}
   .gutter{background:var(--rail);position:relative}
   .gutter:after{content:"";position:absolute;inset:0;background:var(--line)}
@@ -246,11 +246,13 @@
   .ptab.on{border-color:var(--accent);color:var(--accent)}
   .dock{flex:1;min-height:0;overflow:auto;padding:8px;display:grid;gap:8px;
         align-content:stretch}
-  .dock.grid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+  .dock.grid{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
   .dock.rows{grid-template-columns:1fr}
   .dock.cols{grid-auto-flow:column;grid-auto-columns:minmax(300px,1fr);grid-template-rows:1fr}
   .dock.tabs{grid-template-columns:1fr;grid-template-rows:1fr}
-  .panel{display:flex;flex-direction:column;min-height:200px;min-width:0;
+  /* a panel is mostly viewer: the key and the controls take what is left,
+     and the dock scrolls rather than squashing the picture */
+  .panel{display:flex;flex-direction:column;min-height:270px;min-width:0;
          background:var(--card);border:1px solid var(--line);border-radius:11px;
          overflow:hidden}
   .panel.focused{border-color:var(--accent)}
@@ -272,13 +274,17 @@
         padding:1px 6px;font-size:10.5px;color:var(--ink2);cursor:pointer}
   .pbtn:hover{border-color:var(--line2);color:var(--ink)}
   .pbtn.on{border-color:var(--accent);color:var(--accent)}
-  .pbody{flex:1;min-height:90px;position:relative}
+  .pbody{flex:1 1 auto;min-height:170px;position:relative}
   .pnote{flex:none;padding:8px 10px;font-size:11.5px;color:var(--dim);line-height:1.5;
          border-top:1px solid var(--line)}
   .pnote b{color:var(--ink2)}
-  .plist{flex:none;max-height:40%;overflow-y:auto;border-top:1px solid var(--line);
+  .plist{flex:0 1 auto;max-height:30%;overflow-y:auto;border-top:1px solid var(--line);
          padding:4px 6px}
   .pcount{font-size:10.5px;color:var(--dim);padding:2px 4px}
+  .pfeat{display:flex;flex-wrap:wrap;gap:8px;padding:2px 4px 4px;font-size:10.5px;
+         color:var(--dim)}
+  .pfeat i{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:3px;
+           vertical-align:-1px}
   .pitem{display:flex;align-items:center;gap:7px;padding:3px 4px;border-radius:6px;
          font-size:11.5px;cursor:pointer}
   .pitem:hover{background:var(--card2)}
@@ -475,6 +481,7 @@
       <div class="pstrip" id="pstrip" hidden></div>
       <div class="dock grid" id="dock"></div>
     </section>
+    <div class="gutter h" id="gutterD" hidden></div>
 
     <section class="tablewrap" id="tablewrap">
       <div class="empty" id="emptyNote">Nothing yet.<br>

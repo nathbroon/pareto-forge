@@ -3,7 +3,34 @@
    Copyright (c) 2026 Nathan Brown, Croftware. MIT. */
 
 let viewer = null;
-let state = { items: [], style: 'stick', showHs: false, background: '#0b0f14' };
+let state = {
+  items: [], style: 'stick', showHs: false, showFeat: false, background: '#0b0f14',
+};
+
+/* same order and colours as js/viewers.js */
+const FEATURE_STYLE = [
+  { name: 'donor', hex: '#4f8cff', radius: 0.55 },
+  { name: 'acceptor', hex: '#e2695f', radius: 0.55 },
+  { name: 'cation', hex: '#9b8cf0', radius: 0.6 },
+  { name: 'anion', hex: '#f2a35c', radius: 0.6 },
+  { name: 'ring', hex: '#56c878', radius: 0.8 },
+];
+
+function drawFeatures(item) {
+  const open = item.role === 'reference' || item.role === 'receptor';
+  (item.points || []).forEach((pt) => {
+    const def = FEATURE_STYLE[pt.t] || FEATURE_STYLE[0];
+    try {
+      viewer.addSphere({
+        center: { x: pt.x, y: pt.y, z: pt.z },
+        radius: open ? def.radius * 1.25 : def.radius,
+        color: def.hex,
+        alpha: open ? 0.22 : 0.6,
+        wireframe: open,
+      });
+    } catch (err) { /* older 3Dmol */ }
+  });
+}
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -40,6 +67,7 @@ function draw() {
     }
     try { ligands.push(model.getID()); } catch (err) { /* older build */ }
     model.setStyle(state.showHs ? {} : { elem: 'H', invert: true }, styleFor(item));
+    if (state.showFeat && item.points) drawFeatures(item);
   });
   if (drew) {
     let zoomed = false;
@@ -47,7 +75,10 @@ function draw() {
       try { viewer.zoomTo({ model: ligands }); zoomed = true; } catch (err) { zoomed = false; }
     }
     if (!zoomed) { try { viewer.zoomTo(); } catch (err) { /* nothing to fit */ } }
-    viewer.render();
+    /* a shade closer than the exact fit: a wide, short panel otherwise
+         leaves the molecule small in the middle */
+      try { viewer.zoom(1.15); } catch (err) { /* fine */ }
+      viewer.render();
   }
   legend();
 }
@@ -91,6 +122,7 @@ window.addEventListener('message', (e) => {
   $('#frame').textContent = e.data.frame || '';
   $('#style').textContent = { stick: 'sticks', line: 'lines', sphere: 'spheres' }[state.style];
   $('#hs').classList.toggle('on', !!state.showHs);
+  $('#feat').classList.toggle('on', !!state.showFeat);
   draw();
 });
 
@@ -98,6 +130,11 @@ $('#style').onclick = () => {
   const order = ['stick', 'line', 'sphere'];
   state.style = order[(order.indexOf(state.style) + 1) % order.length];
   $('#style').textContent = { stick: 'sticks', line: 'lines', sphere: 'spheres' }[state.style];
+  draw();
+};
+$('#feat').onclick = () => {
+  state.showFeat = !state.showFeat;
+  $('#feat').classList.toggle('on', state.showFeat);
   draw();
 };
 $('#hs').onclick = () => {

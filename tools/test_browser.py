@@ -168,6 +168,14 @@ def main():
         except ImportError:
             print('  --   Pillow missing, skipping the pixel check')
 
+        check('the viewer gets most of the panel, not a sliver',
+              box['height'] > 150, box)
+
+        page.click('.panel [data-act=feat]')
+        page.wait_for_timeout(1500)
+        key = page.eval_on_selector_all('.panel .pfeat span', 'e => e.map((x) => x.textContent)')
+        check('the pharmacophore key appears with the features', len(key) >= 2, key)
+
         page.click('#tbody tr:nth-child(2) .rowbtn')
         page.wait_for_timeout(1500)
         check('a second structure joins the same panel',
