@@ -8,10 +8,15 @@
      enforces that: the only outside host it can reach is the PDB file service,
      and only because fetching a receptor by its code needs it. Everything
      else - RDKit, OpenChemLib, Vina, Open Babel - is served from this origin
-     and runs on the device. -->
+     and runs on the device.
+
+     script-src carries 'unsafe-eval' because Open Babel's WebAssembly glue
+     builds functions from strings and will not load without it. That loosens
+     what code may run; it does not loosen where data may go, which is what
+     connect-src decides, and that is the line this app actually depends on. -->
 <meta http-equiv="Content-Security-Policy" content="
   default-src 'self';
-  script-src 'self' 'wasm-unsafe-eval';
+  script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval';
   style-src 'self' 'unsafe-inline';
   img-src 'self' data: blob:;
   font-src 'self';

@@ -16,6 +16,13 @@ data removes them.
 
 There is no analytics, no telemetry and no error reporting.
 
+One loosening is worth naming: `script-src` allows `'unsafe-eval'`, because
+Open Babel's WebAssembly glue builds functions from strings and will not load
+without it. That is about what code may run, not about where data may go —
+`connect-src` is what stops a structure leaving the device, and it is
+unchanged. If you do not need docking, delete `'unsafe-eval'` from the policy
+in `index.html` and everything else still works.
+
 ## What the page runs
 
 Four WebAssembly engines — RDKit, OpenChemLib, AutoDock Vina and Open Babel —
