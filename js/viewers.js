@@ -104,7 +104,7 @@ const Viewers = (() => {
     el.addEventListener('pointerdown', () => focus(win));
 
     el.querySelector('[data-act=close]').onclick = () => close(win);
-    el.querySelector('[data-act=fit]').onclick = () => { if (win.viewer) { win.viewer.zoomTo(); win.viewer.render(); } };
+    el.querySelector('[data-act=fit]').onclick = () => { draw(win); };
     el.querySelector('[data-act=style]').onclick = (e) => {
       const order = ['stick', 'line', 'sphere'];
       win.style = order[(order.indexOf(win.style) + 1) % order.length];
@@ -236,6 +236,7 @@ const Viewers = (() => {
     const v = win.viewer;
     v.clear();
     let drew = 0;
+    const ligands = [];
     win.items.filter((i) => i.visible).forEach((item) => {
       let model = null;
       try {
@@ -244,6 +245,7 @@ const Viewers = (() => {
         return;
       }
       drew += 1;
+      if (item.role !== 'receptor') ligands.push(model);
       if (item.role === 'receptor') {
         model.setStyle({}, { cartoon: { color: 'spectrum', opacity: 0.55 } });
         return;
@@ -259,7 +261,16 @@ const Viewers = (() => {
       }
       model.setStyle(sel, style);
     });
-    if (drew) { v.zoomTo(); v.render(); }
+    if (drew) {
+      /* zoom to the ligands, not the protein: a receptor cartoon would
+         otherwise shrink the pose you opened the window to look at */
+      let zoomed = false;
+      if (ligands.length) {
+        try { v.zoomTo({ model: ligands }); zoomed = true; } catch (err) { zoomed = false; }
+      }
+      if (!zoomed) v.zoomTo();
+      v.render();
+    }
     body.classList.toggle('empty', !drew);
     legend(win);
   }

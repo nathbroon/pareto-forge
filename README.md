@@ -14,6 +14,11 @@ Live: **https://nathbroon.github.io/pareto-forge/**
 
 ![the interface](docs/screenshot.png)
 
+A pose window and an overlay window side by side — the same molecule docked into
+2VCI on the left, overlaid on the 3D query on the right:
+
+![3D windows](docs/windows.jpg)
+
 ## What it does
 
 **The search space — seven ways to make new molecules**
