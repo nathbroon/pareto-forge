@@ -121,6 +121,19 @@ def main():
         check('3D-scored hits rank above ones that never reached the tier',
               three_d['vals'][0] not in (None, '', '—'), three_d['vals'])
 
+        print('\nstopping a run keeps what it found')
+        page.click('.scard[data-id=denovo]')
+        page.click('#btnRun')
+        page.wait_for_function("document.querySelector('#runline').textContent.includes('generation')",
+                               timeout=120000)
+        page.wait_for_timeout(2500)
+        page.click('#btnStop')
+        page.wait_for_function("document.querySelector('#runline').textContent.startsWith('stopped')",
+                               timeout=120000)
+        page.wait_for_timeout(1000)
+        stopped_rows = page.eval_on_selector_all('#tbody tr', 'e => e.length')
+        check('a stopped run still fills the table', stopped_rows > 5, f'{stopped_rows} rows')
+
         print('\n3D windows')
         page.click('#tbody tr:nth-child(1) .rowbtn')
         page.wait_for_timeout(2500)

@@ -297,6 +297,10 @@ async function run(msg) {
   const gen = strategy.run(ctx);
   let sendBack;
   let total = 0;
+  /* every scored candidate is kept here as well as inside the strategy: a run
+     that is stopped part-way never reaches the strategy's return value, and
+     the work done so far should still come back */
+  const collected = [];
   let step = gen.next();
   const started = Date.now();
   while (!step.done) {
@@ -306,6 +310,7 @@ async function run(msg) {
     if (req.propose && req.propose.length) {
       scored = scoreBatch(req.propose);
       total += scored.length;
+      collected.push(...scored);
     }
     const top = scored.length ? bestOf(scored, 1)[0] : null;
     self.postMessage({
@@ -322,7 +327,13 @@ async function run(msg) {
     sendBack = scored;
     step = gen.next(sendBack);
   }
-  const all = step.value || [];
+  const returned = step.done && Array.isArray(step.value) ? step.value : collected;
+  const seenSmiles = new Set();
+  const all = returned.filter((c) => {
+    if (!c || seenSmiles.has(c.smiles)) return false;
+    seenSmiles.add(c.smiles);
+    return true;
+  });
   const keep = Objectives.rankAll(all, job.profile, job.model)
     .slice(0, msg.settings.keep || 2000);
   self.postMessage({
