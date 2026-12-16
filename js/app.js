@@ -802,6 +802,7 @@ function usedKeys() {
 
 function renderAll() {
   $('#pillCount').innerHTML = `<b>${S.results.length}</b> candidates`;
+  if (S.receptor) $('#btnDockTop').disabled = !S.results.length;
   renderTable();
   drawPlot();
   drawParallel();
@@ -1247,6 +1248,10 @@ function showPose() {
   if (S.receptor && S.receptor.pdb) {
     viewer.addModel(S.receptor.pdb, 'pdb');
     viewer.setStyle({ model: -1 }, { cartoon: { color: 'spectrum', opacity: 0.7 } });
+    if (S.receptor.ligandPdb) {
+      viewer.addModel(S.receptor.ligandPdb, 'pdb');
+      viewer.setStyle({ model: -1 }, { stick: { radius: 0.12, colorscheme: 'cyanCarbon' } });
+    }
   }
   viewer.zoomTo();
   viewer.render();
@@ -1295,65 +1300,44 @@ function renderSeries() {
 
 async function prepareReceptor(text, name) {
   try {
-    $('#receptorInfo').textContent = 'preparing the receptor…';
-    const prep = await import('./prep.js');
-    const residues = parsePdbResidues(text);
-    const hetLigand = ligandFromPdb(text);
-    const centre = hetLigand ? hetLigand.centre : residues.centre;
-    const pdbqt = await prep.prepareReceptorPDBQT(residues.residues, { centre, radius: 16 });
+    $('#receptorInfo').textContent = 'reading the structure…';
+    const [pdb, prep] = await Promise.all([import('./pdb.js'), import('./prep.js')]);
+    const atoms = pdb.parsePDB(text);
+    if (!atoms.length) throw new Error('no ATOM records in that file');
+    /* Dock Lens's own preparation: the best co-crystallised ligand marks the
+       site, waters and crystallisation additives go, and only the residues
+       around the box are protonated - the whole crystal form would take
+       minutes and Vina never looks outside the box anyway. */
+    const info = pdb.prepareReceptor(atoms);
+    const box = info.site ? info.site.box : pdb.boxForAtoms(info.receptorAtoms);
+    const residues = pdb.groupResidues(info.dockingAtoms);
+    const centre = { x: box.center_x, y: box.center_y, z: box.center_z };
+    const pdbqt = await prep.prepareReceptorPDBQT(residues, {
+      centre,
+      onProgress: (done, total) => {
+        $('#receptorInfo').textContent = `preparing the receptor… ${done}/${total}`;
+      },
+    });
     S.receptor = {
-      name, pdb: text, pdbqt, centre, ligand: hetLigand ? hetLigand.pdb : null,
+      name,
+      pdb: text,
+      pdbqt,
+      box,
+      site: info.site,
+      ligandPdb: info.site ? pdb.writePDB(info.site.atoms) : null,
     };
-    $('#receptorInfo').innerHTML = `<b>${name}</b> prepared · box centred on `
-      + `${hetLigand ? `the ${hetLigand.resname} ligand` : 'the protein centroid'} `
-      + `(${centre.map((v) => v.toFixed(1)).join(', ')})`;
-    $('#btnDockTop').disabled = false;
+    $('#receptorInfo').innerHTML = `<b>${name}</b> ready · `
+      + `${info.nResidues} residues, ${info.nDockingAtoms} atoms in the box · site: `
+      + (info.site
+        ? `the ${info.site.resName} ligand (${info.site.nHeavy} heavy atoms)`
+        : 'no co-crystallised ligand found, so the box covers the whole structure')
+      + ` · box ${box.size_x} × ${box.size_y} × ${box.size_z} Å`;
+    $('#btnDockTop').disabled = !S.results.length;
     showPose();
   } catch (err) {
     S.receptor = null;
     $('#receptorInfo').textContent = `Could not prepare that receptor: ${err.message || err}`;
   }
-}
-
-function parsePdbResidues(text) {
-  const residues = [];
-  let current = null;
-  const all = [];
-  text.split('\n').forEach((line) => {
-    if (!line.startsWith('ATOM')) return;
-    const key = line.slice(21, 27);
-    if (!current || current.key !== key) {
-      current = { key, atoms: [] };
-      residues.push(current);
-    }
-    current.atoms.push(line);
-    all.push([parseFloat(line.slice(30, 38)), parseFloat(line.slice(38, 46)),
-      parseFloat(line.slice(46, 54))]);
-  });
-  const centre = [0, 1, 2].map((i) => all.reduce((a, p) => a + p[i], 0) / Math.max(1, all.length));
-  return { residues: residues.map((r) => r.atoms), centre };
-}
-
-function ligandFromPdb(text) {
-  const byRes = new Map();
-  text.split('\n').forEach((line) => {
-    if (!line.startsWith('HETATM')) return;
-    const resname = line.slice(17, 20).trim();
-    if (['HOH', 'DOD', 'SO4', 'PO4', 'GOL', 'EDO', 'NAG', 'MES', 'TRS', 'ACT', 'CL', 'NA', 'MG', 'ZN', 'CA'].includes(resname)) return;
-    const key = line.slice(17, 27);
-    if (!byRes.has(key)) byRes.set(key, { resname, lines: [] });
-    byRes.get(key).lines.push(line);
-  });
-  let best = null;
-  byRes.forEach((v) => { if (!best || v.lines.length > best.lines.length) best = v; });
-  if (!best || best.lines.length < 6) return null;
-  const pts = best.lines.map((l) => [parseFloat(l.slice(30, 38)), parseFloat(l.slice(38, 46)),
-    parseFloat(l.slice(46, 54))]);
-  return {
-    resname: best.resname,
-    pdb: best.lines.join('\n'),
-    centre: [0, 1, 2].map((i) => pts.reduce((a, p) => a + p[i], 0) / pts.length),
-  };
 }
 
 let dockCancel = null;
@@ -1376,12 +1360,7 @@ async function dockTopHits() {
       const job = dockMod.dock({
         receptorPDBQT: S.receptor.pdbqt,
         ligandPDBQT: ligand.pdbqt || ligand,
-        box: {
-          center_x: S.receptor.centre[0],
-          center_y: S.receptor.centre[1],
-          center_z: S.receptor.centre[2],
-          size_x: 22, size_y: 22, size_z: 22,
-        },
+        box: S.receptor.box,
         exhaustiveness: 8,
         numModes: 3,
         onProgress: (p) => { $('#dockLine').textContent = `docking ${i + 1} of ${targets.length} — ${p}%`; },

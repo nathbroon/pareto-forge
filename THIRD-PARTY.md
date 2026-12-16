@@ -24,7 +24,7 @@ Bundled structure sets, all from RDKit's own data:
 | `nci_diverse_300` | sample of `rdkit/Data/NCI/first_5K.smi` — NCI open compounds |
 
 The Gaussian shape and pharmacophore overlay in `js/shape.js`, and the docking
-and preparation modules in `js/dock.js` and `js/prep.js`, are carried over from
+and preparation modules in `js/dock.js`, `js/prep.js` and `js/pdb.js`, are carried over from
 two sibling projects of mine, [Shape & Profile](https://github.com/nathbroon/shape-profile)
 and [Dock Lens](https://github.com/nathbroon/dock-lens), both MIT.
 
