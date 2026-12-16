@@ -1312,26 +1312,32 @@ async function prepareReceptor(text, name) {
     const box = info.site ? info.site.box : pdb.boxForAtoms(info.receptorAtoms);
     const residues = pdb.groupResidues(info.dockingAtoms);
     const centre = { x: box.center_x, y: box.center_y, z: box.center_z };
-    const pdbqt = await prep.prepareReceptorPDBQT(residues, {
+    const prepared = await prep.prepareReceptorPDBQT(residues, {
       centre,
       onProgress: (done, total) => {
         $('#receptorInfo').textContent = `preparing the receptor… ${done}/${total}`;
       },
     });
+    /* prepareReceptorPDBQT reports on what it did as well as returning the
+       file, and only the file goes to the docking engine */
+    if (!prepared || typeof prepared.pdbqt !== 'string' || !prepared.pdbqt.trim()) {
+      throw new Error('Open Babel produced no receptor file');
+    }
     S.receptor = {
       name,
       pdb: text,
-      pdbqt,
+      pdbqt: prepared.pdbqt,
       box,
       site: info.site,
       ligandPdb: info.site ? pdb.writePDB(info.site.atoms) : null,
     };
     $('#receptorInfo').innerHTML = `<b>${name}</b> ready · `
-      + `${info.nResidues} residues, ${info.nDockingAtoms} atoms in the box · site: `
+      + `${info.nResidues} residues, ${prepared.nAtoms} atoms prepared · site: `
       + (info.site
         ? `the ${info.site.resName} ligand (${info.site.nHeavy} heavy atoms)`
         : 'no co-crystallised ligand found, so the box covers the whole structure')
-      + ` · box ${box.size_x} × ${box.size_y} × ${box.size_z} Å`;
+      + ` · box ${box.size_x} × ${box.size_y} × ${box.size_z} Å`
+      + (prepared.failed ? ' · some residues would not convert and were left out' : '');
     $('#btnDockTop').disabled = !S.results.length;
     showPose();
   } catch (err) {
@@ -1357,9 +1363,11 @@ async function dockTopHits() {
     try {
       /* eslint-disable no-await-in-loop */
       const ligand = await prep.prepareLigand(c.molblock || c.smiles, c.molblock ? 'sdf' : 'smi');
+      const ligandPDBQT = typeof ligand === 'string' ? ligand : ligand.pdbqt;
+      if (typeof ligandPDBQT !== 'string') throw new Error('the ligand would not convert');
       const job = dockMod.dock({
         receptorPDBQT: S.receptor.pdbqt,
-        ligandPDBQT: ligand.pdbqt || ligand,
+        ligandPDBQT,
         box: S.receptor.box,
         exhaustiveness: 8,
         numModes: 3,
