@@ -14,7 +14,7 @@ Live: **https://nathbroon.github.io/pareto-forge/**
 
 ![the interface](docs/screenshot.png)
 
-A pose window and an overlay window side by side — the same molecule docked into
+A pose panel and an overlay panel side by side — the same molecule docked into
 2VCI on the left, overlaid on the 3D query on the right:
 
 ![3D windows](docs/windows.jpg)
@@ -96,23 +96,37 @@ of the whole profile; a series view that finds the common substructure of the to
 hits and highlights it; and a sortable table with structures,
 desirability-coloured cells and the reason a candidate failed. CSV and SDF out.
 
-**3D windows.** Structures are looked at in windows you open, move, resize and
-close, as many at a time as you want, each one listing exactly what it holds.
+**Structure panels.** 3D lives in a dock across the middle of the page, between
+the plots and the table, so what you are looking at sits beside the numbers
+rather than on top of them. Panels can be arranged as a grid, one per row, one
+per column or one at a time, dragged into a different order, and undocked into a
+window of their own for a second screen — closing that window puts the panel
+back where it was, with its contents.
+
 There are two kinds, and they are deliberately not interchangeable:
 
-* an **overlay window** holds the 3D query and any structures posed against it by
+* an **overlay panel** holds the 3D query and any structures posed against it by
   the shape overlay — all in the same frame, so they can be read on top of each
   other. The `3D` button on a table row adds that structure; if it never reached
   the 3D tier, its overlay is computed there and then.
-* a **pose window** holds a docked pose in the receptor's frame, with the
-  receptor as cartoon and the co-crystallised ligand as a reference. The `dock`
-  button on a row docks that one structure and puts the pose in the window.
+* a **pose panel** holds docked poses in the receptor's frame, with the receptor
+  as cartoon and the co-crystallised ligand as a reference. The `dock` button on
+  a row docks that one structure and puts the pose in the panel.
 
 Keeping them apart is the point: a docked pose and a shape overlay are different
 conformers found by different methods in different coordinate frames, and laying
-one over the other would look like a comparison while meaning nothing. Each
-window carries its own colour key, per-structure visibility, drawing style and
-hydrogen toggle; `Tile` lays the open ones out side by side.
+one over the other would look like a comparison while meaning nothing. Each panel
+carries its own colour key, per-structure visibility, drawing style and hydrogen
+toggle, and an `add` menu for the obvious things — the query, the selected hit,
+the best five, every pose docked so far. An empty panel says what it is waiting
+for rather than showing nothing.
+
+**Appearance.** Light and dark, either pinned or following the system, or turned
+over by the clock: `By time of day` is light between 07:00 and 19:00 on the
+machine's own clock and re-checks itself every few minutes, so a session that
+runs into the evening turns over on its own. Everything — plots, desirability
+curves, structure depictions, the 3D backgrounds and the native controls — reads
+its colours from one set of variables, so both themes stay consistent.
 
 ## Running it
 
@@ -174,6 +188,8 @@ js/objectives.js    desirability, probability, Pareto sorting, expressions
 js/build.js         cutting, joining and the construction operators
 js/generate.js      the seven search strategies, as generators
 js/worker.js        the design worker: scoring tiers and the run loop
+js/viewers.js       the structure dock: panels, layouts, undocking
+js/popup.js         the undocked panel window
 js/shape.js         Gaussian shape and pharmacophore overlay
 js/dock.js, prep.js AutoDock Vina and Open Babel, from Dock Lens
 js/app.js           the page

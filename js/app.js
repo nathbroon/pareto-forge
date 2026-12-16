@@ -110,9 +110,15 @@ async function boot() {
   const b = S.config.branding || {};
   if (b.title) { $('#brandName').textContent = b.title; document.title = `${b.title} — multi-objective molecular design`; }
   if (b.subtitle) $('#brandTag').textContent = b.subtitle;
-  if (b.accent) document.documentElement.style.setProperty('--accent', b.accent);
+  /* the accent is applied per theme in applyTheme, so branding does not
+     override the light palette with a dark-theme colour */
 
   restore();
+  let savedTheme = 'system';
+  try { savedTheme = localStorage.getItem('pareto-forge-theme') || 'system'; } catch (err) { /* fine */ }
+  S.theme = savedTheme;
+  document.documentElement.dataset.theme = resolveTheme(savedTheme);
+  $('#theme').value = savedTheme;
   buildStrategies();
   buildModes();
   buildPresets();
@@ -120,6 +126,7 @@ async function boot() {
   buildSettings();
   buildAxes();
   wire();
+  applyTheme(savedTheme, true);
 
   if (typeof SharedArrayBuffer !== 'function' || self.crossOriginIsolated === false) {
     $('#receptorInfo').innerHTML = '<b>Docking is not available on this copy of the page.</b>'
@@ -131,7 +138,31 @@ async function boot() {
     $('#btnReceptorFile').disabled = true;
   }
 
-  Viewers.init($('#vlayer'));
+  Viewers.init($('#dock'), $('#pstrip'), {
+    onCount: (n) => {
+      $('#dockwrap').hidden = n === 0;
+      $('#dockCount').textContent = n ? `${n} panel${n > 1 ? 's' : ''}` : '';
+      setTimeout(() => { drawPlot(); drawParallel(); Viewers.resizeAll(); }, 30);
+    },
+    onLayout: (mode) => {
+      $$('#layoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === mode));
+    },
+    onAdd: (panel, anchor) => panelMenu(panel, anchor),
+    onBlocked: () => toast('The browser blocked that window — allow pop-ups for this'
+      + ' page to undock a panel.', true),
+    whatIsMissing: (kind) => {
+      if (kind === 'overlay' && !S.queryMolblock) {
+        return 'No 3D query yet. Tick <b>use the first structure as a 3D shape query</b>'
+          + ' in step 1, then add a hit with the <b>3D</b> button on its row.';
+      }
+      if (kind === 'poses' && !S.receptor) {
+        return 'No receptor yet. Give a PDB code or open a PDB file in step 5, then'
+          + ' use the <b>dock</b> button on a row.';
+      }
+      if (!S.results.length) return 'No hits yet — press <b>Design</b> first.';
+      return '';
+    },
+  });
 
   S.worker = new Worker('js/worker.js');
   S.worker.onmessage = onWorker;
@@ -446,6 +477,11 @@ function renderCurves() {
 
 /** A little sketch of the desirability curve, drawn over the span the four
  *  points describe. */
+/** One place to read a theme colour from the stylesheet. */
+function css(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
 function drawCurve(cv, spec) {
   const dpr = window.devicePixelRatio || 1;
   const w = cv.clientWidth || 300;
@@ -462,7 +498,7 @@ function drawCurve(cv, spec) {
   const pad = (hi - lo) * 0.25 || 1;
   lo -= pad; hi += pad;
   g.strokeStyle = spec.use ? getComputedStyle(document.documentElement)
-    .getPropertyValue('--accent').trim() : '#55606e';
+    .getPropertyValue('--accent').trim() : css('--muted-line');
   g.lineWidth = 1.5;
   g.beginPath();
   for (let x = 0; x <= w; x += 2) {
@@ -1034,7 +1070,6 @@ function drawPlot() {
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   if (!S.results.length) {
     g.fillStyle = css('--dim');
     g.font = '13px system-ui';
@@ -1085,7 +1120,7 @@ function drawPlot() {
     if (!spec.use) return;
     const a = spec.lo_ideal; const b2 = spec.hi_ideal;
     if (a === null && b2 === null) return;
-    g.fillStyle = '#e0a33c12';
+    g.fillStyle = css('--band');
     if (axis === 'x') {
       const x1 = sx(Math.max(a === null ? xlo : a, xlo));
       const x2 = sx(Math.min(b2 === null ? xhi : b2, xhi));
@@ -1112,7 +1147,7 @@ function drawPlot() {
     const v = c.props[ck];
     const spec = specOf(ck);
     const d = spec.use ? Objectives.desirability(v, spec) : null;
-    if (d === null) return '#8aa0b8';
+    if (d === null) return css('--neutral');
     return `hsl(${Math.round(20 + d * 130)} 70% 52%)`;
   };
   /* two fronts: the one in the plane you are looking at, which is what a
@@ -1157,12 +1192,12 @@ function drawPlot() {
     const onAll = front.has(c.smiles);
     g.beginPath();
     g.arc(x, y, onPlane ? 4.6 : 2.8, 0, Math.PI * 2);
-    g.fillStyle = c.ok ? colourOf(c) : '#4a5563';
+    g.fillStyle = c.ok ? colourOf(c) : css('--muted-dot');
     g.fill();
     if (onAll) {
       g.beginPath();
       g.arc(x, y, onPlane ? 6.6 : 5, 0, Math.PI * 2);
-      g.strokeStyle = '#ffffff55';
+      g.strokeStyle = css('--ring');
       g.lineWidth = 1;
       g.stroke();
     }
@@ -1203,7 +1238,6 @@ function drawParallel() {
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const specs = S.profile.filter((p) => p.use);
   if (!S.results.length || !specs.length) {
     g.fillStyle = css('--dim');
@@ -1303,6 +1337,17 @@ function poseReferences() {
 function openWindow(kind) {
   const win = Viewers.open(kind);
   seedReferences(win);
+  /* a panel that opens empty teaches nothing, so it starts with the best hit
+     that is ready to show */
+  const top = sortedResults();
+  if (kind === 'overlay' && S.queryMolblock) {
+    const c = top.find((x) => x.molblock);
+    if (c) showInWindow('overlay', c);
+  } else if (kind === 'poses') {
+    const c = top.find((x) => x.dockPose);
+    if (c) showInWindow('poses', c);
+  }
+  Viewers.legend(win);
   return win;
 }
 
@@ -1386,6 +1431,66 @@ function onOverlayResult(m) {
     format: 'sdf',
   });
   rescore();
+}
+
+/** The "add" button on a panel: the few things worth putting in it, given
+ *  what the session actually has. */
+function panelMenu(panel, anchor) {
+  const existing = $('.menu');
+  if (existing) existing.remove();
+  const menu = el('div', { class: 'menu' });
+  const items = [];
+  const top = sortedResults();
+  if (panel.kind === 'overlay') {
+    items.push(['Add the 3D query', () => {
+      if (S.queryMolblock) Viewers.add(panel, overlayReference());
+      else {
+        $('#use3d').checked = true;
+        $('#use3d').dispatchEvent(new Event('change'));
+      }
+    }]);
+    items.push(['Add the selected hit', () => {
+      const c = S.results.find((x) => x.smiles === S.selected) || top[0];
+      if (c) showInWindow('overlay', c);
+    }]);
+    items.push(['Add the best five', () => {
+      top.slice(0, 5).forEach((c) => showInWindow('overlay', c));
+    }]);
+    items.push(['Add every hit already overlaid', () => {
+      top.filter((c) => c.molblock).forEach((c) => showInWindow('overlay', c));
+    }]);
+  } else {
+    items.push(['Add the receptor and crystal ligand', () => {
+      poseReferences().forEach((i) => Viewers.add(panel, i));
+      if (!S.receptor) toast('Prepare a receptor in step 5 first.', true);
+    }]);
+    items.push(['Add every pose docked so far', () => {
+      top.filter((c) => c.dockPose).forEach((c) => showInWindow('poses', c));
+    }]);
+    items.push(['Dock the selected hit', () => {
+      const c = S.results.find((x) => x.smiles === S.selected) || top[0];
+      if (c) showInWindow('poses', c);
+    }]);
+  }
+  items.push(['Clear this panel', () => {
+    panel.items.slice().forEach((i) => Viewers.removeItem(panel, i.key));
+  }]);
+  items.forEach(([label, fn]) => {
+    menu.append(el('button', {
+      class: 'menuitem',
+      onclick: () => { menu.remove(); fn(); renderTable(); },
+    }, label));
+  });
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.min(window.innerWidth - 230, r.left)}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  setTimeout(() => {
+    const away = (e) => {
+      if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('pointerdown', away); }
+    };
+    document.addEventListener('pointerdown', away);
+  }, 0);
 }
 
 /* ------------------------------------------------------------- series */
@@ -1598,6 +1703,60 @@ function download(text, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+/* ------------------------------------------------------------- theme */
+
+/* Four settings: follow the system, follow the clock, or pin it light or
+   dark. "By time of day" is light between 07:00 and 19:00 by the machine's own
+   clock, re-checked every few minutes so a long session turns over on its own. */
+const DAY_START = 7;
+const DAY_END = 19;
+let themeTimer = null;
+let systemWatch = null;
+
+function resolveTheme(choice) {
+  if (choice === 'light' || choice === 'dark') return choice;
+  if (choice === 'clock') {
+    const h = new Date().getHours();
+    return h >= DAY_START && h < DAY_END ? 'light' : 'dark';
+  }
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+    ? 'light' : 'dark';
+}
+
+function applyTheme(choice, quiet) {
+  S.theme = choice;
+  const resolved = resolveTheme(choice);
+  if (document.documentElement.dataset.theme !== resolved) {
+    document.documentElement.dataset.theme = resolved;
+  }
+  $('#theme').value = choice;
+  const brand = (S.config && S.config.branding) || {};
+  const accent = resolved === 'light' ? (brand.accentLight || brand.accent) : brand.accent;
+  if (accent) document.documentElement.style.setProperty('--accent', accent);
+  else document.documentElement.style.removeProperty('--accent');
+  try { localStorage.setItem('pareto-forge-theme', choice); } catch (err) { /* fine */ }
+
+  if (themeTimer) { clearInterval(themeTimer); themeTimer = null; }
+  if (choice === 'clock') themeTimer = setInterval(() => applyTheme('clock', true), 300000);
+  if (window.matchMedia && !systemWatch) {
+    systemWatch = window.matchMedia('(prefers-color-scheme: light)');
+    const onSystem = () => { if (S.theme === 'system') applyTheme('system', true); };
+    if (systemWatch.addEventListener) systemWatch.addEventListener('change', onSystem);
+    else if (systemWatch.addListener) systemWatch.addListener(onSystem);
+  }
+  /* the canvases take their colours from the stylesheet, so they only need
+     drawing again */
+  depictCache.clear();
+  if (!quiet || true) {
+    renderCurves();
+    drawPlot();
+    drawParallel();
+    renderSeries();
+    renderTable();
+    if (globalThis.Viewers) Viewers.themeChanged();
+  }
+}
+
 /* -------------------------------------------------------------- misc */
 
 let toastTimer = null;
@@ -1704,13 +1863,13 @@ function wire() {
   $('#btnAddProp').onclick = () => { buildPropDialog(); $('#dlgProp').showModal(); };
   $('#btnPropClose').onclick = () => $('#dlgProp').close();
   $('#btnAbout').onclick = about;
-  $('#btnWinOverlay').onclick = () => openWindow('overlay');
-  $('#btnWinPoses').onclick = () => {
-    if (!S.receptor) toast('A pose window is most use once a receptor is prepared.');
-    openWindow('poses');
-  };
-  $('#btnWinTile').onclick = () => Viewers.tile();
-  $('#btnWinClose').onclick = () => { Viewers.closeAll(); renderTable(); };
+  $('#btnPanelOverlay').onclick = () => openWindow('overlay');
+  $('#btnPanelPoses').onclick = () => openWindow('poses');
+  $('#btnPanelClose').onclick = () => { Viewers.closeAll(); renderTable(); };
+  $$('#layoutSeg button').forEach((b) => {
+    b.onclick = () => Viewers.setLayout(b.dataset.layout);
+  });
+  $('#theme').onchange = (e) => applyTheme(e.target.value);
   $('#btnExportCsv').onclick = exportCsv;
   $('#btnExportSdf').onclick = exportSdf;
   $('#btnProfileSave').onclick = () => download(

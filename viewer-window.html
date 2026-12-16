@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pareto Forge — structure panel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'self';
+  script-src 'self' 'wasm-unsafe-eval';
+  style-src 'self' 'unsafe-inline';
+  img-src 'self' data: blob:;
+  connect-src 'self';
+  object-src 'none';
+  base-uri 'none';
+  form-action 'none'">
+<!-- An undocked structure panel. It holds nothing of its own: the page that
+     opened it sends the structures across by postMessage, and this window
+     sends back what the viewer changes. Close it and the panel goes back into
+     the page with its contents intact. -->
+<link rel="stylesheet" href="viewer-window.css">
+</head>
+<body>
+<header id="head">
+  <span class="kind" id="kind">Structure panel</span>
+  <span class="frame" id="frame"></span>
+  <span class="space"></span>
+  <button class="btn" id="style" title="Drawing style">sticks</button>
+  <button class="btn" id="hs" title="Show hydrogens">H</button>
+  <button class="btn" id="fit" title="Fit the view">fit</button>
+</header>
+<div id="viewer"></div>
+<div id="list"></div>
+<footer id="foot">Close this window to put the panel back in the page.</footer>
+<script src="vendor/3Dmol-min.js"></script>
+<script src="js/popup.js"></script>
+</body>
+</html>

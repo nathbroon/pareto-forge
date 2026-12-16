@@ -8,6 +8,7 @@ a page that does its own chemistry a silent exception means wrong numbers.
 
     python tools/test_browser.py [--headed]
 """
+import datetime
 import http.server
 import json
 import socketserver
@@ -134,37 +135,100 @@ def main():
         stopped_rows = page.eval_on_selector_all('#tbody tr', 'e => e.length')
         check('a stopped run still fills the table', stopped_rows > 5, f'{stopped_rows} rows')
 
-        print('\n3D windows')
+        print('\nstructure panels')
         page.click('#tbody tr:nth-child(1) .rowbtn')
         page.wait_for_timeout(2500)
-        win = page.evaluate("""() => {
-            const w = [...document.querySelectorAll('.vwin')];
+        panel = page.evaluate("""() => {
+            const p = document.querySelector('.panel');
             return {
-                n: w.length,
-                kind: w[0] ? w[0].querySelector('.vkind').textContent.trim() : '',
-                items: w[0] ? w[0].querySelectorAll('.vitem').length : 0,
-                canvas: w[0] ? w[0].querySelectorAll('canvas').length : 0,
+                dock: !document.querySelector('#dockwrap').hidden,
+                panels: document.querySelectorAll('.panel').length,
+                kind: p ? p.querySelector('.pkind').textContent.trim() : '',
+                items: document.querySelectorAll('.panel .pitem').length,
+                canvas: document.querySelectorAll('.panel canvas').length,
             };
         }""")
-        check('the 3D button opens an overlay window', win['n'] == 1, win)
-        check('the window says what kind it is', 'Shape overlay' in win['kind'], win['kind'])
-        check('it lists the query and the structure', win['items'] == 2, win)
-        check('it renders', win['canvas'] > 0, win)
+        check('the 3D button opens a panel in the dock',
+              panel['dock'] and panel['panels'] == 1, panel)
+        check('the panel says what kind it is', 'Shape overlay' in panel['kind'], panel['kind'])
+        check('it lists the query and the structure', panel['items'] == 2, panel)
+        check('it has a viewer', panel['canvas'] > 0, panel)
+
+        # the only check that matters: are the structures actually on screen?
+        box = page.eval_on_selector('.panel .pbody', 'e => { const r = e.getBoundingClientRect();'
+                                    ' return {x: r.x, y: r.y, width: r.width, height: r.height}; }')
+        page.screenshot(path='/tmp/pf_panel.png', clip=box)
+        try:
+            from PIL import Image
+            px = list(Image.open('/tmp/pf_panel.png').convert('RGB').getdata())
+            back = px[0]
+            ink = sum(1 for c in px if abs(c[0] - back[0]) + abs(c[1] - back[1])
+                      + abs(c[2] - back[2]) > 40)
+            check('the structures are drawn, not just the canvas', ink > 500, f'{ink} pixels')
+        except ImportError:
+            print('  --   Pillow missing, skipping the pixel check')
+
         page.click('#tbody tr:nth-child(2) .rowbtn')
         page.wait_for_timeout(1500)
-        check('a second structure joins the same window',
-              page.eval_on_selector_all('.vwin .vitem', 'e => e.length') == 3)
-        page.click('#btnWinOverlay')
-        page.wait_for_timeout(500)
-        page.click('#btnWinTile')
-        page.wait_for_timeout(500)
-        tiled = page.evaluate("() => [...document.querySelectorAll('.vwin')].map((w) => w.style.left)")
-        check('a second window tiles beside the first',
-              len(tiled) == 2 and tiled[0] != tiled[1], tiled)
-        page.click('#btnWinClose')
+        check('a second structure joins the same panel',
+              page.eval_on_selector_all('.panel .pitem', 'e => e.length') == 3)
+
+        print('\nrearranging')
+        page.click('#btnPanelOverlay')
+        page.wait_for_timeout(1200)
+        check('a second panel opens', page.eval_on_selector_all('.panel', 'e => e.length') == 2)
+        first = page.eval_on_selector('.panel .pkind', 'e => e.textContent')
+        page.click('.panel:nth-child(2) [data-act=left]')
+        page.wait_for_timeout(400)
+        check('panels can be reordered',
+              page.eval_on_selector('.panel .pkind', 'e => e.textContent') != first)
+        page.click('#layoutSeg button[data-layout=tabs]')
+        page.wait_for_timeout(400)
+        check('one-at-a-time mode shows a tab strip',
+              not page.eval_on_selector('#pstrip', 'e => e.hidden')
+              and page.eval_on_selector_all('.ptab', 'e => e.length') == 2)
+        page.click('#layoutSeg button[data-layout=grid]')
         page.wait_for_timeout(300)
-        check('closing clears them all',
-              page.eval_on_selector_all('.vwin', 'e => e.length') == 0)
+
+        print('\nundocking')
+        with context.expect_page() as popped:
+            page.click('.panel [data-act=pop]')
+        popup = popped.value
+        popup.wait_for_load_state()
+        popup.wait_for_timeout(2500)
+        check('a panel opens in its own window', 'viewer-window' in popup.url, popup.url)
+        check('the undocked window lists what it holds',
+              popup.eval_on_selector_all('.item', 'e => e.length') >= 1)
+        popup.close()
+        page.wait_for_timeout(1500)
+        check('closing it brings the panel back',
+              page.eval_on_selector_all('.panel canvas', 'e => e.length') >= 1)
+        page.click('#btnPanelClose')
+        page.wait_for_timeout(400)
+        check('close all clears the dock',
+              page.eval_on_selector_all('.panel', 'e => e.length') == 0
+              and page.eval_on_selector('#dockwrap', 'e => e.hidden'))
+
+        print('\nappearance')
+        page.select_option('#theme', 'light')
+        page.wait_for_timeout(600)
+        light = page.evaluate("() => ({theme: document.documentElement.dataset.theme,"
+                              " scheme: getComputedStyle(document.documentElement).colorScheme,"
+                              " accent: getComputedStyle(document.documentElement)"
+                              ".getPropertyValue('--accent').trim()})")
+        check('light theme applies to the page and its native controls',
+              light['theme'] == 'light' and light['scheme'] == 'light'
+              and light['accent'] == '#b4761a', light)
+        page.select_option('#theme', 'clock')
+        page.wait_for_timeout(400)
+        hour = datetime.datetime.now().hour
+        want = 'light' if 7 <= hour < 19 else 'dark'
+        check('by time of day follows the clock',
+              page.evaluate("() => document.documentElement.dataset.theme") == want, want)
+        page.select_option('#theme', 'dark')
+        page.wait_for_timeout(400)
+        check('dark comes back',
+              page.evaluate("() => document.documentElement.dataset.theme") == 'dark')
 
         print('\nplots and panes')
         page.click('.tab[data-pane=parallel]')

@@ -1,0 +1,38 @@
+/* The undocked structure panel. Its colours follow the theme the page sends. */
+:root{
+  --bg:#0e1116; --card:#192029; --line:#2b3542; --line2:#3a4656;
+  --ink:#e8edf4; --ink2:#aebacb; --dim:#7d8b9e; --accent:#e0a33c; --cool:#45c8bf;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+}
+:root[data-theme=light]{
+  --bg:#f3f5f8; --card:#ffffff; --line:#d8dee7; --line2:#b9c3d0;
+  --ink:#141a22; --ink2:#44505f; --dim:#6b7888; --accent:#b4761a; --cool:#17817a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:13px/1.5 var(--sans);
+     display:flex;flex-direction:column;overflow:hidden}
+#head{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--card);
+      border-bottom:1px solid var(--line);flex:none}
+.kind{font-size:12px;font-weight:650;padding:2px 9px;border-radius:999px;
+      background:var(--accent);color:#1a1205;white-space:nowrap}
+.kind.poses{background:var(--cool);color:#06201e}
+.frame{font-size:11.5px;color:var(--dim)}
+.space{flex:1}
+.btn{background:transparent;border:1px solid var(--line);border-radius:7px;padding:3px 9px;
+     font:inherit;font-size:11.5px;color:var(--ink2);cursor:pointer}
+.btn:hover{border-color:var(--line2);color:var(--ink)}
+.btn.on{border-color:var(--accent);color:var(--accent)}
+#viewer{flex:1;min-height:0;position:relative}
+#list{flex:none;max-height:34%;overflow-y:auto;border-top:1px solid var(--line);
+      background:var(--card);padding:5px 8px}
+.item{display:flex;align-items:center;gap:8px;padding:3px 4px;border-radius:6px;
+      font-size:12px;cursor:pointer}
+.item:hover{background:var(--bg)}
+.item.off{opacity:.45}
+.dot{width:9px;height:9px;border-radius:50%;flex:none}
+.sub{color:var(--dim);font-size:11px;margin-left:auto}
+.x{background:none;border:none;color:var(--dim);cursor:pointer;font-size:11px}
+.x:hover{color:#e2695f}
+#foot{flex:none;padding:5px 10px;font-size:11px;color:var(--dim);background:var(--card);
+      border-top:1px solid var(--line)}
