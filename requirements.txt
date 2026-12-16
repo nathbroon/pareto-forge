@@ -1,0 +1,3 @@
+# Only the test harnesses need Python; the app itself needs none.
+rdkit
+playwright
