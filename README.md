@@ -87,10 +87,27 @@ Three objectives are costly, so they are tiered:
 
 A trade-off plot on any two properties, with the front in that plane drawn as a
 staircase and the front over all objectives ringed; a parallel-coordinates view
-of the whole profile; a 3D pane showing the query, the overlaid pose and the
-docked pose; a series view that finds the common substructure of the top hits and
-highlights it; and a sortable table with structures, desirability-coloured cells
-and the reason a candidate failed. CSV and SDF out.
+of the whole profile; a series view that finds the common substructure of the top
+hits and highlights it; and a sortable table with structures,
+desirability-coloured cells and the reason a candidate failed. CSV and SDF out.
+
+**3D windows.** Structures are looked at in windows you open, move, resize and
+close, as many at a time as you want, each one listing exactly what it holds.
+There are two kinds, and they are deliberately not interchangeable:
+
+* an **overlay window** holds the 3D query and any structures posed against it by
+  the shape overlay — all in the same frame, so they can be read on top of each
+  other. The `3D` button on a table row adds that structure; if it never reached
+  the 3D tier, its overlay is computed there and then.
+* a **pose window** holds a docked pose in the receptor's frame, with the
+  receptor as cartoon and the co-crystallised ligand as a reference. The `dock`
+  button on a row docks that one structure and puts the pose in the window.
+
+Keeping them apart is the point: a docked pose and a shape overlay are different
+conformers found by different methods in different coordinate frames, and laying
+one over the other would look like a comparison while meaning nothing. Each
+window carries its own colour key, per-structure visibility, drawing style and
+hydrogen toggle; `Tile` lays the open ones out side by side.
 
 ## Running it
 

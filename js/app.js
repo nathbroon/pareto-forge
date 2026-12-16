@@ -131,6 +131,8 @@ async function boot() {
     $('#btnReceptorFile').disabled = true;
   }
 
+  Viewers.init($('#vlayer'));
+
   S.worker = new Worker('js/worker.js');
   S.worker.onmessage = onWorker;
   S.worker.postMessage({ cmd: 'init' });
@@ -163,9 +165,10 @@ function onWorker(ev) {
         else if (S.refReject) { S.refReject(new Error('no conformer')); S.refReject = null; }
       }
       break;
+    case 'overlay': onOverlayResult(m); break;
     case 'harvest': onHarvest(m.pools); break;
     case 'rescored':
-      S.results = m.results;
+      S.results = m.results.map((c) => Object.assign(c, (S.carry && S.carry.get(c.smiles)) || {}));
       renderAll();
       break;
     case 'error':
@@ -784,6 +787,11 @@ function rescore() {
   if (!S.results.length) return;
   const model = Object.assign({}, S.model);
   if (model.mode === 'expression') model.expressionSource = $('#expression').value;
+  /* the worker scores properties; the 3D data belongs to the page and would be
+     lost on the round trip, so it is held here and put back */
+  S.carry = new Map(S.results.map((c) => [c.smiles, {
+    molblock: c.molblock, dockPose: c.dockPose,
+  }]));
   S.worker.postMessage({
     cmd: 'score',
     candidates: S.results.map((c) => ({ smiles: c.smiles, props: c.props, molblock: c.molblock })),
@@ -800,9 +808,17 @@ function usedKeys() {
   return keys.concat(extra);
 }
 
+function syncWindowLabels() {
+  S.results.forEach((c) => {
+    Viewers.relabel(`overlay:${c.smiles}`, `#${c.rank}`, `shape ${fmt(c.props.shape, 3)}`);
+    Viewers.relabel(`pose:${c.smiles}`, `#${c.rank}`, `dock ${fmt(c.props.dock, 2)}`);
+  });
+}
+
 function renderAll() {
   $('#pillCount').innerHTML = `<b>${S.results.length}</b> candidates`;
   if (S.receptor) $('#btnDockTop').disabled = !S.results.length;
+  syncWindowLabels();
   renderTable();
   drawPlot();
   drawParallel();
@@ -851,7 +867,7 @@ function renderTable() {
     const spec = S.profile.find((p) => p.key === k);
     head.append(th(spec ? spec.short : k, k));
   });
-  head.append(el('th', { class: 'l' }, 'Notes'));
+  head.append(el('th', { class: 'l' }, '3D'), el('th', { class: 'l' }, 'Notes'));
   thead.innerHTML = '';
   thead.append(head);
 
@@ -877,6 +893,21 @@ function renderTable() {
       tr.append(el('td', { style: colour, title: d === null ? '' : `desirability ${d.toFixed(2)}` },
         fmt(v, spec.decimals)));
     });
+    const acts = el('td', { class: 'acts l' });
+    const b3d = el('button', {
+      class: `rowbtn${Viewers.has('overlay', `overlay:${c.smiles}`) ? ' on' : ''}`,
+      title: 'Show this structure in a shape-overlay window',
+      onclick: (e) => { e.stopPropagation(); showInWindow('overlay', c); renderTable(); },
+    }, '3D');
+    const bpose = el('button', {
+      class: `rowbtn${Viewers.has('poses', `pose:${c.smiles}`) ? ' on' : ''}`,
+      title: c.dockPose ? 'Show the docked pose in a pose window'
+        : (S.receptor ? 'Dock this one and show the pose' : 'Prepare a receptor first'),
+      onclick: (e) => { e.stopPropagation(); showInWindow('poses', c); renderTable(); },
+    }, c.dockPose ? 'pose' : 'dock');
+    if (!S.receptor && !c.dockPose) bpose.disabled = true;
+    acts.append(b3d, bpose);
+    tr.append(acts);
     const notes = [];
     if (!c.ok) notes.push(`<span class="vio">fails ${c.violations.join(', ')}</span>`);
     if (c.pending && c.pending.length) {
@@ -888,7 +919,7 @@ function renderTable() {
   });
   if (S.results.length > rows.length) {
     const tr = el('tr');
-    tr.append(el('td', { class: 'l', colspan: String(keys.length + 5) },
+    tr.append(el('td', { class: 'l', colspan: String(keys.length + 6) },
       `<span style="color:var(--dim)">showing the top ${rows.length} of ${S.results.length};`
       + ' export for the rest</span>'));
     tbody.append(tr);
@@ -936,7 +967,6 @@ function select(smiles) {
   renderTable();
   drawPlot();
   drawParallel();
-  showPose();
 }
 
 function showHit(c) {
@@ -1225,41 +1255,137 @@ function drawParallel() {
   g.fillText('0', 6, h - pad.b);
 }
 
-/* ----------------------------------------------------------- 3D viewer */
+/* ----------------------------------------------------------- 3D windows */
 
-let viewer = null;
-function showPose() {
-  if (!$('.pane[data-pane=pose]').classList.contains('on')) return;
-  const host = $('#viewer3d');
-  if (!viewer) {
-    viewer = $3Dmol.createViewer(host, { backgroundColor: '#0e1116' });
+/* Two kinds of window, because the two kinds of structure are not in the same
+   frame: an overlay window holds structures posed against the 3D query, a pose
+   window holds docked poses in the receptor's frame. js/viewers.js draws them;
+   this is the part that decides what goes in. */
+
+function overlayReference() {
+  if (!S.queryMolblock) return null;
+  return {
+    key: 'reference',
+    role: 'reference',
+    label: 'Query (3D reference)',
+    sub: 'shape query',
+    data: S.queryMolblock,
+    format: 'sdf',
+  };
+}
+
+function poseReferences() {
+  const out = [];
+  if (!S.receptor) return out;
+  out.push({
+    key: 'receptor',
+    role: 'receptor',
+    label: `${S.receptor.name} receptor`,
+    sub: 'cartoon',
+    data: S.receptor.pdb,
+    format: 'pdb',
+  });
+  if (S.receptor.ligandPdb) {
+    out.push({
+      key: 'xtal',
+      role: 'reference',
+      label: `${S.receptor.site ? S.receptor.site.resName : 'co-crystal'} ligand`,
+      sub: 'from the crystal',
+      data: S.receptor.ligandPdb,
+      format: 'pdb',
+    });
   }
-  viewer.clear();
-  if (S.queryMolblock) {
-    viewer.addModel(S.queryMolblock, 'mol');
-    viewer.setStyle({ model: 0 }, { stick: { radius: 0.13, colorscheme: 'greenCarbon' } });
+  return out;
+}
+
+/** Open a window of the given kind, pre-loaded with whatever reference it
+ *  should always carry. */
+function openWindow(kind) {
+  const win = Viewers.open(kind);
+  seedReferences(win);
+  return win;
+}
+
+function seedReferences(win) {
+  if (win.kind === 'overlay') {
+    const ref = overlayReference();
+    if (ref) Viewers.add(win, ref);
+  } else {
+    poseReferences().forEach((item) => Viewers.add(win, item));
   }
-  const c = S.results.find((x) => x.smiles === S.selected);
-  if (c && (c.dockPose || c.molblock)) {
-    viewer.addModel(c.dockPose || c.molblock, c.dockPose ? 'pdbqt' : 'mol');
-    viewer.setStyle({ model: S.queryMolblock ? 1 : 0 },
-      { stick: { radius: 0.17, colorscheme: 'orangeCarbon' } });
-  }
-  if (S.receptor && S.receptor.pdb) {
-    viewer.addModel(S.receptor.pdb, 'pdb');
-    viewer.setStyle({ model: -1 }, { cartoon: { color: 'spectrum', opacity: 0.7 } });
-    if (S.receptor.ligandPdb) {
-      viewer.addModel(S.receptor.ligandPdb, 'pdb');
-      viewer.setStyle({ model: -1 }, { stick: { radius: 0.12, colorscheme: 'cyanCarbon' } });
+}
+
+/** Put one hit into a window of the given kind, opening one if none is open.
+ *  For an overlay this needs the posed molblock, which is computed on demand
+ *  when the candidate never reached the 3D tier. */
+function showInWindow(kind, c) {
+  const win = Viewers.target(kind, false) || openWindow(kind);
+  if (kind === 'poses') {
+    if (!c.dockPose) {
+      dockOne(c, win);
+      return;
     }
+    Viewers.add(win, {
+      key: `pose:${c.smiles}`,
+      role: 'hit',
+      label: `#${c.rank}`,
+      sub: `dock ${fmt(c.props.dock, 2)}`,
+      data: c.dockPose,
+      format: 'pdbqt',
+    });
+    return;
   }
-  viewer.zoomTo();
-  viewer.render();
-  if (!S.queryMolblock && !(c && (c.molblock || c.dockPose))) {
-    host.innerHTML = '<div class="empty">Tick “use the first structure as a 3D shape query”,'
-      + ' or select a hit that has been through the 3D tier.</div>';
-    viewer = null;
+  if (!S.queryMolblock) {
+    toast('Tick “use the first structure as a 3D shape query” first — an overlay'
+      + ' needs something to overlay onto.', true);
+    return;
   }
+  if (c.molblock) {
+    Viewers.add(win, {
+      key: `overlay:${c.smiles}`,
+      role: 'hit',
+      label: `#${c.rank}`,
+      sub: `shape ${fmt(c.props.shape, 3)}`,
+      data: c.molblock,
+      format: 'sdf',
+    });
+    return;
+  }
+  /* never been through the 3D tier: do it now, for this one molecule */
+  toast(`Building the overlay for #${c.rank}…`);
+  S.pendingOverlay = S.pendingOverlay || {};
+  S.pendingOverlay[c.smiles] = win.id;
+  S.worker.postMessage({
+    cmd: 'overlay',
+    id: c.smiles,
+    smiles: c.smiles,
+    settings: { nConfs: Math.max(3, S.settings.nConfs || 3), seed: S.settings.seed || 42 },
+  });
+}
+
+function onOverlayResult(m) {
+  const c = S.results.find((x) => x.smiles === m.smiles);
+  const winId = (S.pendingOverlay || {})[m.smiles];
+  delete (S.pendingOverlay || {})[m.smiles];
+  if (!c) return;
+  if (!m.result) {
+    toast('No conformer could be built for that structure.', true);
+    return;
+  }
+  c.molblock = m.result.molblock;
+  c.props.shape = m.result.shape;
+  c.props.colour = m.result.colour;
+  const win = Viewers.list().find((w) => w.id === winId)
+    || Viewers.target('overlay', false) || openWindow('overlay');
+  Viewers.add(win, {
+    key: `overlay:${c.smiles}`,
+    role: 'hit',
+    label: `#${c.rank}`,
+    sub: `shape ${fmt(c.props.shape, 3)}`,
+    data: c.molblock,
+    format: 'sdf',
+  });
+  rescore();
 }
 
 /* ------------------------------------------------------------- series */
@@ -1339,7 +1465,7 @@ async function prepareReceptor(text, name) {
       + ` · box ${box.size_x} × ${box.size_y} × ${box.size_z} Å`
       + (prepared.failed ? ' · some residues would not convert and were left out' : '');
     $('#btnDockTop').disabled = !S.results.length;
-    showPose();
+    Viewers.list().filter((w) => w.kind === 'poses').forEach(seedReferences);
   } catch (err) {
     S.receptor = null;
     $('#receptorInfo').textContent = `Could not prepare that receptor: ${err.message || err}`;
@@ -1347,10 +1473,33 @@ async function prepareReceptor(text, name) {
 }
 
 let dockCancel = null;
+
+/** Dock a single candidate - the row button's path into a pose window. */
+async function dockOne(c, win) {
+  if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
+  if (S.docking) { toast('Docking already running.', true); return; }
+  await runDocking([c]);
+  if (c.dockPose) {
+    Viewers.add(win || Viewers.target('poses'), {
+      key: `pose:${c.smiles}`,
+      role: 'hit',
+      label: `#${c.rank}`,
+      sub: `dock ${fmt(c.props.dock, 2)}`,
+      data: c.dockPose,
+      format: 'pdbqt',
+    });
+    renderTable();
+  }
+}
+
 async function dockTopHits() {
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
   const n = Math.min(12, S.results.length);
-  const targets = sortedResults().slice(0, n);
+  await runDocking(sortedResults().slice(0, n));
+}
+
+/** Dock a list of candidates, writing dock, LE and the pose onto each. */
+async function runDocking(targets) {
   S.docking = true;
   $('#btnDockTop').hidden = true;
   $('#btnDockStop').hidden = false;
@@ -1528,7 +1677,10 @@ function wire() {
     ensureShapeObjectives();
     $('#queryKind').textContent = 'building the 3D query…';
     prepareQuery3D().then(
-      () => toast('3D query ready. Shape and Colour are now in the profile.'),
+      () => {
+        Viewers.list().filter((w) => w.kind === 'overlay').forEach(seedReferences);
+        toast('3D query ready. Shape and Colour are now in the profile.');
+      },
       () => toast('Could not build a 3D conformer for that structure.', true),
     );
   });
@@ -1552,6 +1704,13 @@ function wire() {
   $('#btnAddProp').onclick = () => { buildPropDialog(); $('#dlgProp').showModal(); };
   $('#btnPropClose').onclick = () => $('#dlgProp').close();
   $('#btnAbout').onclick = about;
+  $('#btnWinOverlay').onclick = () => openWindow('overlay');
+  $('#btnWinPoses').onclick = () => {
+    if (!S.receptor) toast('A pose window is most use once a receptor is prepared.');
+    openWindow('poses');
+  };
+  $('#btnWinTile').onclick = () => Viewers.tile();
+  $('#btnWinClose').onclick = () => { Viewers.closeAll(); renderTable(); };
   $('#btnExportCsv').onclick = exportCsv;
   $('#btnExportSdf').onclick = exportSdf;
   $('#btnProfileSave').onclick = () => download(
@@ -1665,7 +1824,6 @@ function wire() {
       $$('.pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === t.dataset.pane));
       if (t.dataset.pane === 'plot') drawPlot();
       if (t.dataset.pane === 'parallel') drawParallel();
-      if (t.dataset.pane === 'pose') showPose();
       if (t.dataset.pane === 'rgroups') renderSeries();
     };
   });

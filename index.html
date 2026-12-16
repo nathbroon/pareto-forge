@@ -64,7 +64,8 @@
   .rail{background:var(--rail);border-right:1px solid var(--line);display:flex;
         flex-direction:column;min-height:0}
   .railscroll{overflow-y:auto;padding:14px 14px 4px;flex:1;min-height:0}
-  .work{display:grid;grid-template-rows:var(--viewer-h,46%) 6px 1fr;min-height:0}
+  .work{display:grid;grid-template-rows:var(--viewer-h,46%) 6px 1fr;min-height:0;
+        position:relative}
   .gutter{background:var(--rail);position:relative}
   .gutter:after{content:"";position:absolute;inset:0;background:var(--line)}
   .gutter:hover:after,.gutter.dragging:after{background:var(--accent)}
@@ -167,7 +168,6 @@
   .pane{flex:1;min-height:0;display:none;position:relative}
   .pane.on{display:block}
   #plot,#parallel{width:100%;height:100%;display:block}
-  #viewer3d{width:100%;height:100%;position:relative}
   .axespick{position:absolute;left:10px;top:8px;display:flex;gap:6px;z-index:3}
   .axespick select{width:auto;padding:3px 6px;font-size:11.5px;background:#121820cc}
   .legend{position:absolute;right:12px;top:8px;font-size:11px;color:var(--dim);
@@ -201,6 +201,49 @@
   .rgcard svg{width:194px;height:110px;background:#fff;border-radius:6px}
   .rgcard .t{font-size:11.5px;color:var(--ink2);margin-top:5px}
   .rgcard .s{font-size:11px;color:var(--dim);font-family:var(--mono)}
+
+  /* ------------------------------------------------------- 3D windows */
+  /* the layer starts below the tab bar, so a tiled window never covers the
+     buttons that open, tile and close these windows */
+  #vlayer{position:absolute;left:0;right:0;top:42px;bottom:0;pointer-events:none;z-index:15}
+  .vwin{position:absolute;pointer-events:auto;display:flex;flex-direction:column;
+        background:#0b0f14;border:1px solid var(--line2);border-radius:12px;
+        box-shadow:0 10px 30px #000a;overflow:hidden;min-width:280px;min-height:220px}
+  .vwin.focused{border-color:var(--accent)}
+  .vhead{display:flex;align-items:center;gap:7px;padding:6px 8px;background:var(--card);
+         border-bottom:1px solid var(--line);cursor:move;user-select:none;flex:none}
+  .vkind{font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:999px;
+         background:var(--accent-dk);color:var(--accent);white-space:nowrap}
+  .vkind.poses{background:#17313a;color:var(--cool)}
+  .vcount{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;
+          text-overflow:ellipsis}
+  .vspace{flex:1}
+  .vbtn{background:transparent;border:1px solid var(--line);border-radius:7px;
+        padding:2px 7px;font-size:11px;color:var(--ink2);cursor:pointer}
+  .vbtn:hover{border-color:var(--line2);color:var(--ink)}
+  .vbtn.on{border-color:var(--accent);color:var(--accent)}
+  .vbody{flex:1;min-height:0;position:relative}
+  .vbody.empty:after{content:"";position:absolute;inset:0}
+  .vlist{flex:none;max-height:34%;overflow-y:auto;border-top:1px solid var(--line);
+         background:var(--rail);padding:4px 6px}
+  .vitem{display:flex;align-items:center;gap:7px;padding:3px 4px;border-radius:6px;
+         font-size:11.5px;cursor:pointer}
+  .vitem:hover{background:#1a2029}
+  .vitem.off{opacity:.42}
+  .vdot{width:9px;height:9px;border-radius:50%;flex:none}
+  .vlabel{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vsub{color:var(--dim);font-size:10.5px;margin-left:auto;white-space:nowrap}
+  .vx{background:none;border:none;color:var(--dim);cursor:pointer;font-size:11px;padding:0 2px}
+  .vx:hover{color:var(--bad)}
+  .vempty{font-size:11.5px;color:var(--dim);padding:7px 5px;line-height:1.55}
+  .vgrip{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;
+         background:linear-gradient(135deg,transparent 50%,var(--line2) 50%)}
+  td.acts{white-space:nowrap}
+  .rowbtn{background:transparent;border:1px solid var(--line);border-radius:6px;
+          padding:1px 7px;font-size:10.5px;color:var(--ink2);cursor:pointer;margin-right:4px}
+  .rowbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .rowbtn.on{border-color:var(--accent);color:var(--accent);background:var(--accent-dk)}
+  .rowbtn[disabled]{opacity:.35;cursor:default}
 
   dialog{background:var(--card);color:var(--ink);border:1px solid var(--line2);border-radius:12px;
          padding:16px;max-width:620px;width:92vw;box-shadow:var(--shadow)}
@@ -333,9 +376,12 @@
       <div class="tabs" id="tabs">
         <div class="tab on" data-pane="plot">Trade-off</div>
         <div class="tab" data-pane="parallel">Profile</div>
-        <div class="tab" data-pane="pose">3D</div>
         <div class="tab" data-pane="rgroups">Series</div>
         <div class="spacer"></div>
+        <button class="btn" id="btnWinOverlay" title="A window for structures posed against the 3D query">+ Overlay window</button>
+        <button class="btn" id="btnWinPoses" title="A window for docked poses, in the receptor frame">+ Pose window</button>
+        <button class="btn" id="btnWinTile" title="Lay the open windows out side by side">Tile</button>
+        <button class="btn" id="btnWinClose" title="Close every 3D window">Close 3D</button>
         <button class="btn" id="btnExportCsv">CSV</button>
         <button class="btn" id="btnExportSdf">SDF</button>
       </div>
@@ -348,11 +394,12 @@
         <canvas id="plot"></canvas>
       </div>
       <div class="pane" data-pane="parallel"><canvas id="parallel"></canvas></div>
-      <div class="pane" data-pane="pose"><div id="viewer3d"></div></div>
       <div class="pane" data-pane="rgroups"><div id="rgroups" style="overflow:auto;height:100%;padding:8px"></div></div>
     </section>
 
     <div class="gutter h" id="gutterH"></div>
+
+    <div id="vlayer"></div>
 
     <section class="tablewrap" id="tablewrap">
       <div class="empty" id="emptyNote">Nothing yet.<br>
@@ -383,6 +430,7 @@
 <script src="js/objectives.js"></script>
 <script src="js/build.js"></script>
 <script src="js/generate.js"></script>
+<script src="js/viewers.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

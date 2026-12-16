@@ -121,6 +121,38 @@ def main():
         check('3D-scored hits rank above ones that never reached the tier',
               three_d['vals'][0] not in (None, '', '—'), three_d['vals'])
 
+        print('\n3D windows')
+        page.click('#tbody tr:nth-child(1) .rowbtn')
+        page.wait_for_timeout(2500)
+        win = page.evaluate("""() => {
+            const w = [...document.querySelectorAll('.vwin')];
+            return {
+                n: w.length,
+                kind: w[0] ? w[0].querySelector('.vkind').textContent.trim() : '',
+                items: w[0] ? w[0].querySelectorAll('.vitem').length : 0,
+                canvas: w[0] ? w[0].querySelectorAll('canvas').length : 0,
+            };
+        }""")
+        check('the 3D button opens an overlay window', win['n'] == 1, win)
+        check('the window says what kind it is', 'Shape overlay' in win['kind'], win['kind'])
+        check('it lists the query and the structure', win['items'] == 2, win)
+        check('it renders', win['canvas'] > 0, win)
+        page.click('#tbody tr:nth-child(2) .rowbtn')
+        page.wait_for_timeout(1500)
+        check('a second structure joins the same window',
+              page.eval_on_selector_all('.vwin .vitem', 'e => e.length') == 3)
+        page.click('#btnWinOverlay')
+        page.wait_for_timeout(500)
+        page.click('#btnWinTile')
+        page.wait_for_timeout(500)
+        tiled = page.evaluate("() => [...document.querySelectorAll('.vwin')].map((w) => w.style.left)")
+        check('a second window tiles beside the first',
+              len(tiled) == 2 and tiled[0] != tiled[1], tiled)
+        page.click('#btnWinClose')
+        page.wait_for_timeout(300)
+        check('closing clears them all',
+              page.eval_on_selector_all('.vwin', 'e => e.length') == 0)
+
         print('\nplots and panes')
         page.click('.tab[data-pane=parallel]')
         page.wait_for_timeout(600)

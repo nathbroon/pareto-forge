@@ -365,6 +365,15 @@ self.onmessage = async (event) => {
         self.postMessage({ type: 'conformer', id: msg.id, molblock: blocks[0] || '' });
         break;
       }
+      case 'overlay': {
+        /* one molecule through the 3D tier on demand, for a viewer window */
+        if (!reference) throw new Error('There is no 3D query to overlay against yet.');
+        const res = shapeScore(msg.smiles, msg.settings || {});
+        self.postMessage({
+          type: 'overlay', id: msg.id, smiles: msg.smiles, result: res,
+        });
+        break;
+      }
       case 'harvest': {
         const pools = builder.harvest(msg.smilesList, msg.limits);
         self.postMessage({ type: 'harvest', pools });
