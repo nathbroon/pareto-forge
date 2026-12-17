@@ -10,7 +10,9 @@ all compiled to WebAssembly and served from the page itself, so the structures
 you type never reach a server. The one exception is fetching a receptor by its
 PDB code, which you can avoid by opening a local file instead.
 
-Live: **https://nathbroon.github.io/pareto-forge/**
+Run it locally with `python tools/serve.py` — see **Running it** below. When the
+repository is public, GitHub Pages serves it at
+https://nathbroon.github.io/pareto-forge/.
 
 ![the interface](docs/screenshot.png)
 
@@ -157,25 +159,27 @@ its colours from one set of variables, so both themes stay consistent.
 
 ## Running it
 
-It is a static page. Open `index.html` through any web server:
+It is a static page: there is no server side, no build step and no database.
+
+**On your own machine, with nothing published anywhere:**
 
 ```sh
-python -m http.server 8000     # then open http://localhost:8000
+python tools/serve.py
 ```
 
-Or use the hosted copy above. Chrome on a desktop is what it is built for;
-it works in Firefox and Safari, and on a phone it is cramped but usable.
+That serves the repository at http://localhost:8800 and opens it. It also sends
+the two headers that make the page cross-origin isolated, so AutoDock Vina works
+straight away — no service worker, no reload. `--port` picks a different port,
+`--host 0.0.0.0` makes it reachable from the rest of your network, `--no-open`
+leaves the browser alone. Any other static server works too (`python -m
+http.server` will do everything except docking).
 
-Docking needs `SharedArrayBuffer`, which browsers only grant to cross-origin
-isolated pages. `coi-serviceworker.js` arranges that on static hosts such as
-GitHub Pages; the first load installs it and reloads once. Where that cannot
-happen — a host that forbids service workers, for instance — the docking panel
-says so instead of failing later, and the rest of the app is unaffected.
+**Published, for other people to use:** push to a public repository and turn on
+GitHub Pages — see `DEPLOYMENT.md`, which also covers what changes when the
+repository is private.
 
-Fetching a receptor by its PDB code is the one outside request the page makes.
-A host that blocks it will say so; download the `.pdb` yourself and open it with
-the file button, and everything after that runs locally. A few entries have no
-legacy `.pdb` file at all and are mmCIF only, which the panel reports as such.
+Chrome on a desktop is what it is built for; it works in Firefox and Safari, and
+on a phone it is cramped but usable.
 
 ## Why the tiers matter
 
