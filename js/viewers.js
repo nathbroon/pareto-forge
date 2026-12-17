@@ -186,6 +186,21 @@ const Viewers = (() => {
     act('pop', () => (panel.popup ? redock(panel) : undock(panel)));
     act('add', (e) => { if (hooks.onAdd) hooks.onAdd(panel, e.target); });
 
+    if (window.ResizeObserver) {
+      let pending = null;
+      const ro = new ResizeObserver(() => {
+        if (pending) cancelAnimationFrame(pending);
+        pending = requestAnimationFrame(() => {
+          pending = null;
+          if (panel.viewer && !panel.popup) {
+            try { panel.viewer.resize(); panel.viewer.render(); } catch (err) { /* fine */ }
+          }
+        });
+      });
+      ro.observe(el.querySelector('.pbody'));
+      panel.ro = ro;
+    }
+
     /* drag one panel's header onto another to swap their places */
     const head = el.querySelector('.phead');
     head.addEventListener('dragstart', (e) => {
@@ -232,6 +247,7 @@ const Viewers = (() => {
   }
 
   function close(panel) {
+    if (panel.ro) panel.ro.disconnect();
     if (panel.ping) clearInterval(panel.ping);
     if (panel.popup) { try { panel.popup.close(); } catch (err) { /* gone */ } }
     const at = panels.indexOf(panel);
@@ -375,6 +391,7 @@ const Viewers = (() => {
     const list = panel.el.querySelector('.plist');
     const note = panel.el.querySelector('.pnote');
     const kind = PANEL_KINDS[panel.kind];
+    panel.el.classList.toggle('bare', !panel.items.length);
     if (!panel.items.length) {
       const missing = hooks.whatIsMissing ? hooks.whatIsMissing(panel.kind) : '';
       note.hidden = false;

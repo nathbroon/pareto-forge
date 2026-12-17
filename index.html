@@ -86,10 +86,52 @@
   /* a column, not a grid: the structure dock comes and goes, and a flex column
      reflows when it does instead of leaving an empty track behind */
   .work{display:flex;flex-direction:column;min-height:0;position:relative}
-  .panewrap{flex:0 0 var(--viewer-h,42%)}
+  .viewwrap{flex:0 0 var(--view-size,38%);display:flex;flex-direction:column;min-height:0}
   .work>.gutter.h{flex:none;height:6px}
-  .dockwrap{flex:0 0 var(--dock-size,46%);min-height:230px}
-  .tablewrap{flex:1 1 auto}
+  .dockwrap{flex:0 0 var(--dock-size,30%);display:flex;flex-direction:column;min-height:0}
+  .dockwrap.collapsed{flex:0 0 auto}
+  .dockwrap.collapsed .dock{display:none}
+  .dockwrap:not(.collapsed) .dockempty{display:none}
+  .dockempty{margin:0;padding:9px 12px;font-size:11.5px;color:var(--dim)}
+  .dockempty b{color:var(--ink2)}
+  .tablewrap{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+  .tablescroll{flex:1 1 auto;overflow:auto;min-height:0}
+  .tablebar{display:flex;align-items:center;gap:8px;padding:5px 10px;background:var(--rail);
+            border-top:1px solid var(--line);border-bottom:1px solid var(--line);flex:none}
+  .tablebar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.09em;
+                 color:var(--ink2);font-weight:650}
+  .tablebar .sp{flex:1}
+  .booting{font-size:11.5px;color:var(--dim)}
+  .linklike{background:none;border:none;color:var(--accent);cursor:pointer;font-size:11.5px;
+            padding:0;text-decoration:underline}
+  .selinfo{font-size:11.5px;color:var(--accent)}
+
+  /* ------------------------------------------------------------- charts */
+  .viewdock{flex:1;min-height:0;overflow:auto;padding:8px;display:grid;gap:8px}
+  .viewdock.grid{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+  .viewdock.rows{grid-template-columns:1fr}
+  .viewdock.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:1fr}
+  .chart{display:flex;flex-direction:column;min-height:270px;min-width:0;background:var(--card);
+         border:1px solid var(--line);border-radius:11px;overflow:hidden}
+  .chead{display:flex;align-items:center;gap:6px;padding:5px 7px;background:var(--rail);
+         border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
+  .chead select{width:auto;max-width:136px;padding:2px 6px;font-size:11px;
+                border-radius:6px;text-overflow:ellipsis}
+  .ctype{font-weight:650}
+  .caxes{display:flex;gap:4px;flex-wrap:wrap}
+  .cspace{flex:1}
+  .cgroup{display:flex;align-items:center;gap:4px;margin-left:auto}
+  .ccount{font-size:10.5px;color:var(--dim);white-space:nowrap}
+  .cbody{flex:1;min-height:0;position:relative;overflow:hidden}
+  .cbody canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  .ctip{position:absolute;pointer-events:none;background:var(--glass);border:1px solid var(--line2);
+        border-radius:7px;padding:5px 8px;font-size:11px;color:var(--ink);line-height:1.45;
+        white-space:nowrap;z-index:5}
+
+  /* a dragged handle on a desirability curve */
+  .curve canvas{cursor:ew-resize}
+  .curve .handleval{font-size:10px;color:var(--accent);font-family:var(--mono)}
+
   .gutter{background:var(--rail);position:relative}
   .gutter:after{content:"";position:absolute;inset:0;background:var(--line)}
   .gutter:hover:after,.gutter.dragging:after{background:var(--accent)}
@@ -172,7 +214,7 @@
   .crow .w{width:46px}
   .crow .sp{flex:1}
   .crow .hardbox{display:flex;align-items:center;gap:3px;color:var(--dim);font-size:10px}
-  .curve canvas{width:100%;height:26px;margin-top:3px;display:block}
+  .curve canvas{width:100%;height:42px;margin-top:3px;display:block;cursor:ew-resize}
 
   .modes{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 8px}
 
@@ -182,25 +224,8 @@
   .runline{font-size:11.5px;color:var(--dim);margin-top:6px;font-family:var(--mono)}
 
   /* ------------------------------------------------------------ work */
-  .tabs{display:flex;gap:4px;padding:8px 10px 0;border-bottom:1px solid var(--line);
-        background:var(--rail);align-items:center}
-  .tab{padding:6px 11px;border-radius:8px 8px 0 0;font-size:12.5px;color:var(--dim);
-       cursor:pointer;border:1px solid transparent;border-bottom:none}
-  .tab.on{background:var(--bg);color:var(--ink);border-color:var(--line)}
-  .tabs .spacer{flex:1}
-  .panewrap{position:relative;min-height:0;display:flex;flex-direction:column}
-  .dockwrap,.tablewrap{min-height:0}
-  .pane{flex:1;min-height:0;display:none;position:relative}
-  .pane.on{display:block}
-  #plot,#parallel{width:100%;height:100%;display:block}
-  .axespick{position:absolute;left:10px;top:8px;display:flex;gap:6px;z-index:3}
-  .axespick select{width:auto;padding:3px 6px;font-size:11.5px;background:var(--glass)}
-  .legend{position:absolute;right:12px;top:8px;font-size:11px;color:var(--dim);
-          background:var(--glass);border:1px solid var(--line);border-radius:8px;padding:6px 9px;
-          line-height:1.6;z-index:3}
 
   /* ----------------------------------------------------------- table */
-  .tablewrap{overflow:auto;min-height:0;height:100%}
   table{border-collapse:collapse;width:100%;font-size:12px}
   thead th{position:sticky;top:0;background:var(--rail);border-bottom:1px solid var(--line);
            padding:7px 8px;text-align:right;font-weight:600;color:var(--ink2);white-space:nowrap;
@@ -277,6 +302,10 @@
   .pbody{flex:1 1 auto;min-height:170px;position:relative}
   .pnote{flex:none;padding:8px 10px;font-size:11.5px;color:var(--dim);line-height:1.5;
          border-top:1px solid var(--line)}
+  /* an empty panel is all explanation: the viewer would only be blank space */
+  .panel.bare .pbody{display:none}
+  .panel.bare .pnote{flex:1;display:grid;place-items:center;text-align:center;
+                     padding:18px 22px;border-top:none;font-size:12px}
   .pnote b{color:var(--ink2)}
   .plist{flex:0 1 auto;max-height:30%;overflow-y:auto;border-top:1px solid var(--line);
          padding:4px 6px}
@@ -328,15 +357,8 @@
   <div class="brand"><span class="mark">⬢</span><span id="brandName">Pareto Forge</span>
     <span class="tag" id="brandTag">multi-objective molecular design, in the browser</span></div>
   <div class="spacer"></div>
-  <span class="pill" id="pillEngine">starting the chemistry engine…</span>
-  <span class="pill live" id="pillCount"><b>0</b> candidates</span>
-  <span class="pill" id="pillTime">—</span>
-  <select id="theme" class="btn" style="width:auto;padding:5px 8px" title="Appearance">
-    <option value="system">Match the system</option>
-    <option value="clock">By time of day</option>
-    <option value="light">Light</option>
-    <option value="dark">Dark</option>
-  </select>
+  <span class="booting" id="booting">starting the chemistry engine…</span>
+  <button class="btn" id="btnSettings" title="Settings">Settings</button>
   <button class="btn" id="btnAbout">About</button>
 </header>
 
@@ -391,8 +413,15 @@
           <p class="hint">Arithmetic over property keys, with
             <code>min max abs exp log sqrt clamp</code>. Higher is better.</p>
         </div>
+        <div style="display:flex;gap:6px;margin:4px 0">
+          <select id="patterns" title="Saved profiles"></select>
+          <button class="btn" id="btnPatternNew" title="Save the profile as it stands">Save</button>
+          <button class="btn" id="btnPatternDelete" title="Delete the saved profile">✕</button>
+        </div>
         <div class="chips" id="presets"></div>
         <div class="curves" id="curves"></div>
+        <p class="hint">Drag the handles on a curve to move its limits, or type the
+          numbers. The four are: fails, ideal from, ideal to, fails.</p>
         <div class="btnrow">
           <button class="btn" id="btnAddProp">Add a property…</button>
           <button class="btn" id="btnProfileSave">Export</button>
@@ -403,8 +432,7 @@
 
       <!-- ---------------------------------------------- 4 run settings -->
       <section class="step">
-        <h2><i>4</i> Run</h2>
-        <div id="settings"></div>
+        <h2><i>4</i> Run <span class="right"><button class="linklike" id="btnRunSettings">settings</button></span></h2>
         <div class="btnrow">
           <button class="btn primary" id="btnRun" disabled>Design</button>
           <button class="btn danger" id="btnStop" hidden>Stop</button>
@@ -440,34 +468,36 @@
   <div class="gutter v" id="gutterV"></div>
 
   <main class="work" id="work">
-    <section class="panewrap">
-      <div class="tabs" id="tabs">
-        <div class="tab on" data-pane="plot">Trade-off</div>
-        <div class="tab" data-pane="parallel">Profile</div>
-        <div class="tab" data-pane="rgroups">Series</div>
-        <div class="spacer"></div>
-        <button class="btn" id="btnExportCsv">CSV</button>
-        <button class="btn" id="btnExportSdf">SDF</button>
+
+    <!-- views: charts, all sharing one selection -->
+    <section class="viewwrap">
+      <div class="dockbar">
+        <span class="lbl">Views</span>
+        <button class="btn" id="btnChartScatter">+ Scatter</button>
+        <button class="btn" id="btnChartHist">+ Histogram</button>
+        <button class="btn" id="btnChartBox">+ Box</button>
+        <button class="btn" id="btnChartProfile">+ Profile</button>
+        <span class="seg" id="chartLayoutSeg">
+          <button data-layout="grid" title="Arrange the charts in a grid">grid</button>
+          <button data-layout="rows" title="One chart per row">rows</button>
+          <button data-layout="cols" title="One chart per column">columns</button>
+        </span>
+        <span class="sp"></span>
+        <span class="selinfo" id="selInfo"></span>
+        <button class="btn" id="btnSelClear" hidden>Clear selection</button>
+        <button class="btn" id="btnSelOnly" hidden>Keep only these</button>
       </div>
-      <div class="pane on" data-pane="plot">
-        <div class="axespick">
-          <select id="axisX"></select><select id="axisY"></select>
-          <select id="axisColour"></select>
-        </div>
-        <div class="legend" id="plotLegend"></div>
-        <canvas id="plot"></canvas>
-      </div>
-      <div class="pane" data-pane="parallel"><canvas id="parallel"></canvas></div>
-      <div class="pane" data-pane="rgroups"><div id="rgroups" style="overflow:auto;height:100%;padding:8px"></div></div>
+      <div class="viewdock grid" id="viewdock"></div>
     </section>
 
     <div class="gutter h" id="gutterH"></div>
 
-    <section class="dockwrap" id="dockwrap" hidden>
+    <!-- structures: shape overlays and docked poses -->
+    <section class="dockwrap" id="dockwrap">
       <div class="dockbar">
         <span class="lbl">Structures</span>
-        <button class="btn" id="btnPanelOverlay" title="A panel for structures posed against the 3D query">+ Overlay</button>
-        <button class="btn" id="btnPanelPoses" title="A panel for docked poses, in the receptor frame">+ Poses</button>
+        <button class="btn" id="btnPanelOverlay" title="A panel for structures posed against the 3D query">+ Shape overlay</button>
+        <button class="btn" id="btnPanelPoses" title="A panel for docked poses, in the receptor frame">+ Docked poses</button>
         <span class="seg" id="layoutSeg">
           <button data-layout="grid" title="Arrange the panels in a grid">grid</button>
           <button data-layout="rows" title="One panel per row">rows</button>
@@ -476,17 +506,34 @@
         </span>
         <span class="sp"></span>
         <span class="lbl" id="dockCount"></span>
-        <button class="btn" id="btnPanelClose">Close all</button>
+        <button class="btn" id="btnPanelClose" hidden>Close all</button>
       </div>
       <div class="pstrip" id="pstrip" hidden></div>
       <div class="dock grid" id="dock"></div>
+      <p class="dockempty" id="dockEmpty">Open a <b>shape overlay</b> or <b>docked poses</b>
+        panel above, or use the <b>3D</b> and <b>dock</b> buttons on any row of the table.</p>
     </section>
-    <div class="gutter h" id="gutterD" hidden></div>
+
+    <div class="gutter h" id="gutterD"></div>
 
     <section class="tablewrap" id="tablewrap">
-      <div class="empty" id="emptyNote">Nothing yet.<br>
-        Give it a starting point, pick a search space and a profile, then press Design.</div>
-      <table id="table" hidden><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+      <div class="tablebar">
+        <span class="lbl">Hits</span>
+        <span class="seg" id="tableModeSeg">
+          <button data-mode="table" class="on">table</button>
+          <button data-mode="series">series</button>
+        </span>
+        <span class="sp"></span>
+        <span class="lbl" id="tableCount"></span>
+        <button class="btn" id="btnExportCsv">CSV</button>
+        <button class="btn" id="btnExportSdf">SDF</button>
+      </div>
+      <div class="tablescroll" id="tablescroll">
+        <div class="empty" id="emptyNote">Nothing yet.<br>
+          Give it a starting point, pick a search space and a profile, then press Design.</div>
+        <table id="table" hidden><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+        <div id="rgroups" hidden></div>
+      </div>
     </section>
   </main>
 </div>
@@ -504,6 +551,17 @@
   <div class="btnrow"><button class="btn" id="btnPropClose">Done</button></div>
 </dialog>
 <dialog id="dlgHit"></dialog>
+<dialog id="dlgSettings">
+  <h3>Settings</h3>
+  <div id="settingsBody"></div>
+  <div class="btnrow"><button class="btn" id="btnSettingsClose">Done</button></div>
+</dialog>
+<dialog id="dlgPattern">
+  <h3>Save this profile</h3>
+  <input type="text" id="patternName" placeholder="A name for this profile, e.g. “oral CNS, shape-led”">
+  <div class="btnrow"><button class="btn primary" id="btnPatternSave">Save</button>
+    <button class="btn" id="btnPatternCancel">Cancel</button></div>
+</dialog>
 
 <script src="vendor/jsme/jsme.nocache.js"></script>
 <script src="vendor/3Dmol-min.js"></script>
@@ -513,6 +571,7 @@
 <script src="js/build.js"></script>
 <script src="js/generate.js"></script>
 <script src="js/viewers.js"></script>
+<script src="js/charts.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

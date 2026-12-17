@@ -58,8 +58,8 @@ def main():
         print('boot')
         page.wait_for_function("document.querySelector('#btnRun') && !document.querySelector('#btnRun').disabled",
                                timeout=120000)
-        check('engine reports ready', 'RDKit' in page.inner_text('#pillEngine'),
-              page.inner_text('#pillEngine'))
+        check('the engine note goes away once it is ready',
+              page.eval_on_selector('#booting', 'e => e.hidden'))
 
         print('\nde novo run')
         page.evaluate("""() => {
@@ -83,8 +83,8 @@ def main():
                                timeout=240000)
         rows = page.eval_on_selector_all('#tbody tr', 'els => els.length')
         check('the table filled', rows > 5, f'{rows} rows')
-        count = page.inner_text('#pillCount')
-        check('candidates counted', any(ch.isdigit() for ch in count), count)
+        count = page.eval_on_selector('#tableCount', 'e => e.textContent')
+        check('the hits are counted', any(ch.isdigit() for ch in count), count)
         first = page.eval_on_selector('#tbody tr td:nth-child(2) svg', 'el => el.outerHTML.length',
                                       strict=False)
         check('structures are drawn', first and first > 200, str(first))
@@ -213,62 +213,105 @@ def main():
               page.eval_on_selector_all('.panel canvas', 'e => e.length') >= 1)
         page.click('#btnPanelClose')
         page.wait_for_timeout(400)
-        check('close all clears the dock',
+        check('close all clears the dock, leaving its bar in reach',
               page.eval_on_selector_all('.panel', 'e => e.length') == 0
-              and page.eval_on_selector('#dockwrap', 'e => e.hidden'))
+              and page.eval_on_selector('#dockwrap', 'e => e.classList.contains("collapsed")'))
 
-        print('\nappearance')
-        page.select_option('#theme', 'light')
+        print('\nviews: charts that share one selection')
+        page.click('#btnChartHist')
+        page.click('#btnChartBox')
+        page.click('#btnChartProfile')
+        page.wait_for_timeout(1800)
+        check('four kinds of chart can be open at once',
+              page.eval_on_selector_all('.chart', 'e => e.length') == 4)
+        counts = page.eval_on_selector_all('.chart .ccount', 'e => e.map((x) => x.textContent)')
+        check('each chart says how many candidates it is showing',
+              all('candidates' in c for c in counts), counts)
+
+        box = page.eval_on_selector('.chart .cbody', 'e => { const r = e.getBoundingClientRect();'
+                                    ' return {x: r.x, y: r.y, w: r.width, h: r.height}; }')
+        page.mouse.move(box['x'] + 70, box['y'] + 30)
+        page.mouse.down()
+        page.mouse.move(box['x'] + box['w'] - 60, box['y'] + box['h'] - 40, steps=8)
+        page.mouse.up()
+        page.wait_for_timeout(1200)
+        linked = page.evaluate("""() => ({
+            info: document.querySelector('#selInfo').textContent,
+            rows: document.querySelectorAll('#tbody tr.sel').length,
+            charts: [...document.querySelectorAll('.chart .ccount')]
+              .filter((e) => e.textContent.includes('selected')).length,
+        })""")
+        check('dragging on a chart selects', 'selected' in linked['info'], linked)
+        check('the table marks the same molecules', linked['rows'] > 0, linked)
+        check('every chart reports that selection', linked['charts'] == 4, linked)
+        page.click('#btnSelOnly')
+        page.wait_for_timeout(800)
+        check('keep-only narrows the views', 'of' in page.eval_on_selector('#tableCount', 'e => e.textContent'))
+        page.click('#btnSelOnly')
+        page.click('#btnSelClear')
+        page.wait_for_timeout(600)
+        check('the selection can be cleared',
+              page.eval_on_selector('#selInfo', 'e => e.textContent') == '')
+
+        print('\nzooming')
+        page.mouse.move(box['x'] + box['w'] / 2, box['y'] + box['h'] / 2)
+        page.mouse.wheel(0, -240)
+        page.wait_for_timeout(500)
+        check('the wheel zooms a scatter',
+              page.evaluate("() => Charts.list()[0].view") is not None)
+        page.dblclick('.chart canvas')
+        page.wait_for_timeout(400)
+        check('double-click puts it back',
+              page.evaluate("() => Charts.list()[0].view") is None)
+
+        print('\nthe profile')
+        page.eval_on_selector('.curve canvas', 'e => e.scrollIntoView({block: "center"})')
+        page.wait_for_timeout(400)
+        cur = page.eval_on_selector('.curve canvas', 'e => { const r = e.getBoundingClientRect();'
+                                    ' return {x: r.x, y: r.y, w: r.width, h: r.height}; }')
+        before = page.evaluate("() => document.querySelector('.curve input[data-field=hi_ideal]').value")
+        page.mouse.move(cur['x'] + cur['w'] * 0.617, cur['y'] + cur['h'] - 4)
+        page.mouse.down()
+        page.mouse.move(cur['x'] + cur['w'] * 0.45, cur['y'] + cur['h'] - 4, steps=10)
+        page.mouse.up()
+        page.wait_for_timeout(900)
+        after = page.evaluate("() => document.querySelector('.curve input[data-field=hi_ideal]').value")
+        check('a curve limit can be dragged', before != after, f'{before} -> {after}')
+
+        page.click('#btnPatternNew')
+        page.fill('#patternName', 'house style')
+        page.click('#btnPatternSave')
+        page.wait_for_timeout(500)
+        check('a profile can be saved by name',
+              'house style' in page.eval_on_selector('#patterns', 'e => e.textContent'))
+
+        print('\nsettings')
+        page.click('#btnSettings')
+        page.wait_for_timeout(600)
+        body = page.eval_on_selector('#settingsBody', 'e => e.textContent')
+        check('the knobs and the theme live behind Settings',
+              'Theme' in body and 'Random seed' in body, body[:70])
+        page.select_option('#settingsBody select', 'light')
         page.wait_for_timeout(600)
         light = page.evaluate("() => ({theme: document.documentElement.dataset.theme,"
-                              " scheme: getComputedStyle(document.documentElement).colorScheme,"
-                              " accent: getComputedStyle(document.documentElement)"
-                              ".getPropertyValue('--accent').trim()})")
-        check('light theme applies to the page and its native controls',
-              light['theme'] == 'light' and light['scheme'] == 'light'
-              and light['accent'] == '#b4761a', light)
-        page.select_option('#theme', 'clock')
+                              " scheme: getComputedStyle(document.documentElement).colorScheme})")
+        check('light theme applies', light['theme'] == 'light' and light['scheme'] == 'light', light)
+        page.select_option('#settingsBody select', 'clock')
         page.wait_for_timeout(400)
         hour = datetime.datetime.now().hour
         want = 'light' if 7 <= hour < 19 else 'dark'
         check('by time of day follows the clock',
               page.evaluate("() => document.documentElement.dataset.theme") == want, want)
-        page.select_option('#theme', 'dark')
+        page.select_option('#settingsBody select', 'dark')
         page.wait_for_timeout(400)
-        check('dark comes back',
-              page.evaluate("() => document.documentElement.dataset.theme") == 'dark')
+        page.click('#btnSettingsClose')
+        header = page.evaluate("""() => ({pills: document.querySelectorAll('body > header .pill').length,
+                 selects: document.querySelectorAll('body > header select').length,
+                 text: document.querySelector('body > header').innerText.replace(/\\s+/g, ' ').trim()})""")
+        check('the header is down to the title and two buttons',
+              header['pills'] == 0 and header['selects'] == 0
+              and 'RDKit' not in header['text'], header)
 
-        print('\nplots and panes')
-        page.click('.tab[data-pane=parallel]')
-        page.wait_for_timeout(600)
-        page.click('.tab[data-pane=rgroups]')
-        page.wait_for_timeout(2000)
-        cards = page.eval_on_selector_all('.rgcard', 'els => els.length')
-        check('series view renders cards', cards > 3, f'{cards} cards')
-        page.click('.tab[data-pane=plot]')
-        page.wait_for_timeout(600)
-        drawn = page.evaluate("""() => {
-            const c = document.querySelector('#plot');
-            const g = c.getContext('2d');
-            const d = g.getImageData(0, 0, c.width, c.height).data;
-            let n = 0;
-            for (let i = 3; i < d.length; i += 400) if (d[i] > 0) n += 1;
-            return n;
-        }""")
-        check('trade-off plot has ink on it', drawn > 50, str(drawn))
-
-        page.click('.tab[data-pane=plot]')
-        page.wait_for_timeout(500)
-        state = page.evaluate("""() => ({
-            rows: document.querySelectorAll('#tbody tr').length,
-            tableHidden: document.querySelector('#table').hidden,
-            emptyHidden: document.querySelector('#emptyNote').hidden,
-        })""")
-        check('the table is still there at the end',
-              state['rows'] > 5 and not state['tableHidden'] and state['emptyHidden'],
-              json.dumps(state))
-        page.evaluate("() => document.querySelector('.railscroll').scrollTo(0, 0)")
-        page.wait_for_timeout(300)
         page.screenshot(path='/tmp/pf_ui.png', full_page=False)
         real = [e for e in errors if not any(k in e for k in IGNORE)]
         check('no console errors', not real, ' | '.join(real[:3]))

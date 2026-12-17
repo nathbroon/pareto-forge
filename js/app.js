@@ -37,6 +37,10 @@ const S = {
   receptor: null,
   docking: false,
   sort: { key: 'rank', dir: 1 },
+  selection: new Set(),
+  onlySelected: false,
+  tableMode: 'table',
+  patterns: {},
   settings: {},
   libraries: [],
 };
@@ -118,13 +122,12 @@ async function boot() {
   try { savedTheme = localStorage.getItem('pareto-forge-theme') || 'system'; } catch (err) { /* fine */ }
   S.theme = savedTheme;
   document.documentElement.dataset.theme = resolveTheme(savedTheme);
-  $('#theme').value = savedTheme;
   buildStrategies();
+  loadPatterns();
   buildModes();
   buildPresets();
   buildProfile(S.profile.length ? null : (S.config.defaults || {}).preset || 'oral');
   buildSettings();
-  buildAxes();
   wire();
   applyTheme(savedTheme, true);
 
@@ -138,12 +141,28 @@ async function boot() {
     $('#btnReceptorFile').disabled = true;
   }
 
+  Charts.init($('#viewdock'), {
+    getResults: () => visibleResults(),
+    getProfile: () => S.profile,
+    getSelection: () => S.selection,
+    onSelect: (list, mode) => applySelection(list, mode),
+    onCount: (n) => { if (!n) Charts.open('scatter'); },
+    onLayout: (mode) => {
+      $$('#chartLayoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === mode));
+    },
+  });
+  Charts.open('scatter', { x: 'mw', y: 'clogp', colour: 'score' });
+  /* the structure dock starts collapsed to its bar, so the buttons that open a
+     panel are always in sight without the empty space */
+  $('#dockwrap').classList.add('collapsed');
+  $('#btnPanelClose').hidden = true;
+
   Viewers.init($('#dock'), $('#pstrip'), {
     onCount: (n) => {
-      $('#dockwrap').hidden = n === 0;
-      $('#gutterD').hidden = n === 0;
+      $('#dockwrap').classList.toggle('collapsed', n === 0);
+      $('#btnPanelClose').hidden = n === 0;
       $('#dockCount').textContent = n ? `${n} panel${n > 1 ? 's' : ''}` : '';
-      setTimeout(() => { drawPlot(); drawParallel(); Viewers.resizeAll(); }, 30);
+      setTimeout(() => { Charts.redrawAll(); Viewers.resizeAll(); }, 30);
     },
     onLayout: (mode) => {
       $$('#layoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === mode));
@@ -180,7 +199,8 @@ function onWorker(ev) {
   switch (m.type) {
     case 'ready':
       S.ready = true;
-      $('#pillEngine').innerHTML = `RDKit <b>${m.version.split(' ')[0]}</b> · on the device`;
+      S.engine = m.version.split(' ')[0];
+      $('#booting').hidden = true;
       $('#btnRun').disabled = false;
       break;
     case 'progress': onProgress(m); break;
@@ -415,6 +435,7 @@ function renderCurves() {
     const row = el('div', { class: `curve${spec.use ? '' : ' off'}` });
     const num = (field, width) => el('input', {
       type: 'number',
+      'data-field': field,
       value: spec[field] === null || spec[field] === undefined ? '' : spec[field],
       step: 'any',
       style: width ? `width:${width}px` : null,
@@ -463,9 +484,11 @@ function renderCurves() {
       onclick: () => { S.profile.splice(i, 1); renderCurves(); save(); },
       style: 'cursor:pointer',
     }, '✕'));
+    head.append(el('span', { class: 'handleval' }, ''));
     row.append(head);
     const cv = el('canvas');
     row.append(cv);
+    bindCurve(cv, spec, row);
     if (S.model.mode === 'probabilistic') {
       const sig = el('div', { class: 'crow' });
       sig.append(el('span', { class: 'nm' }, '<small>uncertainty ±</small>'), num('sigma', 56));
@@ -477,39 +500,134 @@ function renderCurves() {
   $('#profileCount').textContent = `${S.profile.filter((p) => p.use).length} scored`;
 }
 
-/** A little sketch of the desirability curve, drawn over the span the four
- *  points describe. */
 /** One place to read a theme colour from the stylesheet. */
 function css(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/* The desirability curve, drawn over the span its four points describe - and
+   editable there: the handles can be dragged, which is how most people would
+   rather set a window than by typing four numbers. The numbers stay, and the
+   two stay in step. */
+const CURVE_FIELDS = ['lo_hard', 'lo_ideal', 'hi_ideal', 'hi_hard'];
+const CURVE_H = 42;
+
+function curveSpan(spec) {
+  const vals = CURVE_FIELDS.map((k) => spec[k])
+    .filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
+  if (!vals.length) return null;
+  let lo = Math.min(...vals);
+  let hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.25 || Math.max(1, Math.abs(lo) * 0.2);
+  return { lo: lo - pad, hi: hi + pad };
+}
+
 function drawCurve(cv, spec) {
   const dpr = window.devicePixelRatio || 1;
   const w = cv.clientWidth || 300;
-  const h = 26;
-  cv.width = w * dpr; cv.height = h * dpr;
+  const h = CURVE_H;
+  cv.width = w * dpr;
+  cv.height = h * dpr;
   const g = cv.getContext('2d');
-  g.scale(dpr, dpr);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const vals = ['lo_hard', 'lo_ideal', 'hi_ideal', 'hi_hard']
-    .map((k) => spec[k]).filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
-  if (!vals.length) return;
-  let lo = Math.min(...vals);
-  let hi = Math.max(...vals);
-  const pad = (hi - lo) * 0.25 || 1;
-  lo -= pad; hi += pad;
-  g.strokeStyle = spec.use ? getComputedStyle(document.documentElement)
-    .getPropertyValue('--accent').trim() : css('--muted-line');
-  g.lineWidth = 1.5;
+  const span = curveSpan(spec);
+  if (!span) return;
+  cv.dataset.lo = span.lo;
+  cv.dataset.hi = span.hi;
+  const sx = (v) => ((v - span.lo) / (span.hi - span.lo)) * w;
+  const accent = spec.use ? css('--accent') : css('--muted-line');
+
+  /* the ideal window, shaded */
+  const a = spec.lo_ideal === null || spec.lo_ideal === undefined ? span.lo : spec.lo_ideal;
+  const b = spec.hi_ideal === null || spec.hi_ideal === undefined ? span.hi : spec.hi_ideal;
+  g.fillStyle = css('--band');
+  g.fillRect(sx(a), 2, Math.max(1, sx(b) - sx(a)), h - 10);
+
+  g.strokeStyle = accent;
+  g.lineWidth = 1.6;
   g.beginPath();
   for (let x = 0; x <= w; x += 2) {
-    const v = lo + ((hi - lo) * x) / w;
+    const v = span.lo + ((span.hi - span.lo) * x) / w;
     const d = Objectives.desirability(v, spec);
-    const y = h - 2 - d * (h - 5);
+    const y = h - 8 - d * (h - 16);
     if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
   }
   g.stroke();
+
+  /* the handles */
+  CURVE_FIELDS.forEach((field) => {
+    const v = spec[field];
+    if (v === null || v === undefined || Number.isNaN(v)) return;
+    const x = sx(v);
+    const hard = field.endsWith('hard');
+    g.beginPath();
+    g.arc(x, h - 4, hard ? 3.4 : 4.2, 0, Math.PI * 2);
+    g.fillStyle = hard ? css('--bad') : accent;
+    g.fill();
+  });
+}
+
+/** Dragging a handle. The order of the four points is kept, so a window can
+ *  never turn itself inside out. */
+function bindCurve(cv, spec, row) {
+  const valueAt = (clientX) => {
+    const r = cv.getBoundingClientRect();
+    const lo = Number(cv.dataset.lo);
+    const hi = Number(cv.dataset.hi);
+    const t = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    return lo + t * (hi - lo);
+  };
+  const nearest = (clientX) => {
+    const v = valueAt(clientX);
+    let best = null;
+    let bd = Infinity;
+    CURVE_FIELDS.forEach((f) => {
+      const x = spec[f];
+      if (x === null || x === undefined || Number.isNaN(x)) return;
+      const d = Math.abs(x - v);
+      if (d < bd) { bd = d; best = f; }
+    });
+    return best;
+  };
+  const round = (v) => {
+    const mag = Math.abs(v);
+    if (mag >= 100) return Math.round(v);
+    if (mag >= 10) return Math.round(v * 10) / 10;
+    return Math.round(v * 100) / 100;
+  };
+  cv.addEventListener('pointerdown', (e) => {
+    const field = nearest(e.clientX);
+    if (!field) return;
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* not every pointer can be held */ }
+    const readout = row.querySelector('.handleval');
+    const move = (ev) => {
+      let v = round(valueAt(ev.clientX));
+      const i = CURVE_FIELDS.indexOf(field);
+      const below = CURVE_FIELDS.slice(0, i).map((f) => spec[f])
+        .filter((x) => x !== null && x !== undefined);
+      const above = CURVE_FIELDS.slice(i + 1).map((f) => spec[f])
+        .filter((x) => x !== null && x !== undefined);
+      if (below.length) v = Math.max(v, Math.max(...below));
+      if (above.length) v = Math.min(v, Math.min(...above));
+      spec[field] = v;
+      if (readout) readout.textContent = `${field.replace('_', ' ')} ${v}`;
+      const input = row.querySelector(`input[data-field="${field}"]`);
+      if (input) input.value = v;
+      drawCurve(cv, spec);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (readout) readout.textContent = '';
+      save();
+      if (S.results.length) rescore(); else Charts.redrawAll();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    move(e);
+  });
 }
 
 function buildPropDialog() {
@@ -529,41 +647,144 @@ function buildPropDialog() {
         }
         buildPropDialog();
         renderCurves();
-        buildAxes();
+        Charts.redrawAll();
         save();
       },
     }, Chem.PROPERTY_LABELS[key][0]));
   });
 }
 
+/* ------------------------------------------------- saved profiles */
+
+/* A profile is a piece of work in itself, so it can be kept by name and
+   brought back: the curves, the weights, the filters, the scoring model and
+   any expression. They live in this browser; Export writes one to a file. */
+function loadPatterns() {
+  try { S.patterns = JSON.parse(localStorage.getItem('pareto-forge-profiles') || '{}'); } catch (err) { S.patterns = {}; }
+  renderPatterns();
+}
+
+function renderPatterns() {
+  const sel = $('#patterns');
+  const names = Object.keys(S.patterns).sort();
+  sel.innerHTML = '';
+  sel.append(el('option', { value: '' }, names.length ? 'Saved profiles…' : 'No saved profiles yet'));
+  names.forEach((n) => sel.append(el('option', { value: n }, n)));
+  $('#btnPatternDelete').disabled = !names.length;
+}
+
+function savePattern(name) {
+  S.patterns[name] = {
+    profile: S.profile,
+    model: S.model,
+    expression: $('#expression').value,
+    saved: new Date().toISOString().slice(0, 10),
+  };
+  try {
+    localStorage.setItem('pareto-forge-profiles', JSON.stringify(S.patterns));
+  } catch (err) {
+    toast('This browser would not store that profile.', true);
+    return;
+  }
+  renderPatterns();
+  $('#patterns').value = name;
+  toast(`Saved “${name}”.`);
+}
+
+function loadPattern(name) {
+  const pat = S.patterns[name];
+  if (!pat) return;
+  S.profile = pat.profile;
+  S.model = pat.model || S.model;
+  if (pat.expression) $('#expression').value = pat.expression;
+  buildModes();
+  renderCurves();
+  save();
+  if (S.results.length) rescore(); else Charts.redrawAll();
+  toast(`Loaded “${name}”.`);
+}
+
+function deletePattern(name) {
+  if (!name || !S.patterns[name]) return;
+  delete S.patterns[name];
+  try { localStorage.setItem('pareto-forge-profiles', JSON.stringify(S.patterns)); } catch (err) { /* fine */ }
+  renderPatterns();
+  toast(`Deleted “${name}”.`);
+}
+
 /* ---------------------------------------------------------- settings */
 
+/* Everything that is a knob rather than a decision lives behind the Settings
+   button: how the run is sized, how much 3D it does, the random seed, and how
+   the page looks. The rail keeps what the design itself depends on. */
 function buildSettings() {
-  const host = $('#settings');
+  const host = $('#settingsBody');
   host.innerHTML = '';
-  SETTINGS.filter((s) => !s.when || s.when.includes(S.strategy)).forEach((s) => {
-    if (S.settings[s.id] === undefined) S.settings[s.id] = s.value;
+
+  const group = (title) => {
+    host.append(el('h4', { style: 'margin:12px 0 4px;font-size:11px;letter-spacing:.09em;'
+      + 'text-transform:uppercase;color:var(--ink2)' }, title));
+  };
+
+  group('Appearance');
+  const themeRow = el('div', { class: 'crow', style: 'margin:6px 0' });
+  const themeSel = el('select', {
+    style: 'width:auto',
+    onchange: (e) => applyTheme(e.target.value),
+  });
+  [['system', 'Match the system'], ['clock', 'By time of day'],
+    ['light', 'Light'], ['dark', 'Dark']].forEach(([v, l]) => {
+    themeSel.append(el('option', { value: v }, l));
+  });
+  themeSel.value = S.theme || 'system';
+  themeRow.append(el('span', { style: 'flex:1;font-size:12px;color:var(--ink2)' }, 'Theme'), themeSel);
+  host.append(themeRow);
+  host.append(el('p', { class: 'hint' },
+    'By time of day is light between 07:00 and 19:00 on this machine\'s clock.'));
+
+  group('This run');
+  SETTINGS.filter((cfg) => !cfg.when || cfg.when.includes(S.strategy)).forEach((cfg) => {
+    if (S.settings[cfg.id] === undefined) S.settings[cfg.id] = cfg.value;
     const row = el('div', { style: 'margin:7px 0' });
     const head = el('div', { class: 'crow' });
-    const out = el('span', { style: 'color:var(--ink);font-family:var(--mono);font-size:11px' },
-      String(S.settings[s.id]));
-    head.append(el('span', { style: 'flex:1;color:var(--ink2);font-size:12px', title: s.help || '' },
-      s.label), out);
+    const out = el('input', {
+      type: 'number', value: S.settings[cfg.id], step: cfg.step, min: cfg.min, max: cfg.max,
+      style: 'width:74px',
+      onchange: (e) => {
+        S.settings[cfg.id] = Number(e.target.value);
+        range.value = e.target.value;
+        save();
+      },
+    });
+    head.append(el('span', { style: 'flex:1;color:var(--ink2);font-size:12px' }, cfg.label), out);
     const range = el('input', {
-      type: 'range', min: s.min, max: s.max, step: s.step, value: S.settings[s.id],
+      type: 'range', min: cfg.min, max: cfg.max, step: cfg.step, value: S.settings[cfg.id],
       style: 'width:100%;accent-color:var(--accent)',
       oninput: (e) => {
-        S.settings[s.id] = Number(e.target.value);
-        out.textContent = s.dp ? Number(e.target.value).toFixed(s.dp) : e.target.value;
+        S.settings[cfg.id] = Number(e.target.value);
+        out.value = e.target.value;
         save();
       },
     });
     row.append(head, range);
-    if (s.help) row.append(el('p', { class: 'hint' }, s.help));
+    if (cfg.help) row.append(el('p', { class: 'hint' }, cfg.help));
     host.append(row);
   });
-  const keep = el('label', { class: 'row' });
-  host.append(keep);
+
+  group('Engine');
+  host.append(el('p', { class: 'hint' },
+    `RDKit ${S.engine || '…'} compiled to WebAssembly, running on this device.`
+    + ' Conformers from OpenChemLib, docking by AutoDock Vina. Nothing you type is sent'
+    + ' anywhere.'));
+  const row = el('div', { class: 'btnrow' });
+  row.append(el('button', {
+    class: 'btn',
+    onclick: () => {
+      try { localStorage.clear(); } catch (err) { /* fine */ }
+      toast('Saved settings cleared. Reload for a clean start.');
+    },
+  }, 'Forget saved settings'));
+  host.append(row);
 }
 
 /* ------------------------------------------------------------- query */
@@ -643,7 +864,7 @@ function ensureShapeObjectives() {
   if (add.length) {
     S.profile = S.profile.concat(Objectives.buildProfile(add, null, Chem.PROPERTY_LABELS));
     renderCurves();
-    buildAxes();
+    Charts.redrawAll();
     save();
   }
 }
@@ -802,8 +1023,7 @@ function onProgress(m) {
   $('#bar').style.width = `${pct}%`;
   $('#runline').textContent = `${m.stage} · ${m.scored} scored · `
     + `${m.bestScore === null ? '' : `best ${m.bestScore.toFixed(3)} · `}${m.seconds.toFixed(1)} s`;
-  $('#pillCount').innerHTML = `<b>${m.scored}</b> candidates`;
-  $('#pillTime').textContent = `${m.seconds.toFixed(1)} s`;
+
 }
 
 function onDone(m) {
@@ -854,18 +1074,24 @@ function syncWindowLabels() {
 }
 
 function renderAll() {
-  $('#pillCount').innerHTML = `<b>${S.results.length}</b> candidates`;
   if (S.receptor) $('#btnDockTop').disabled = !S.results.length;
   syncWindowLabels();
   renderTable();
-  drawPlot();
-  drawParallel();
+  Charts.redrawAll();
   renderSeries();
+  afterSelection();
+}
+
+/** What the charts and the table show: everything, or only the selection when
+ *  the user has asked to keep just those. */
+function visibleResults() {
+  if (!S.onlySelected || !S.selection.size) return S.results;
+  return S.results.filter((c) => S.selection.has(c.smiles));
 }
 
 function sortedResults() {
   const { key, dir } = S.sort;
-  const list = S.results.slice();
+  const list = visibleResults().slice();
   list.sort((a, b) => {
     const get = (c) => {
       if (key === 'rank') return c.rank;
@@ -882,6 +1108,12 @@ function renderTable() {
   const table = $('#table');
   const thead = $('#thead');
   const tbody = $('#tbody');
+  $('#rgroups').hidden = S.tableMode !== 'series';
+  $('#tableCount').textContent = S.results.length
+    ? `${visibleResults().length.toLocaleString()} of ${S.results.length.toLocaleString()}`
+      + `${S.selection.size ? ` · ${S.selection.size} selected` : ''}`
+    : '';
+  if (S.tableMode === 'series') { table.hidden = true; $('#emptyNote').hidden = true; return; }
   if (!S.results.length) {
     table.hidden = true;
     $('#emptyNote').hidden = false;
@@ -912,8 +1144,23 @@ function renderTable() {
   tbody.innerHTML = '';
   const rows = sortedResults().slice(0, 300);
   rows.forEach((c) => {
-    const tr = el('tr', { class: `${c.ok ? '' : 'bad'}${S.selected === c.smiles ? ' sel' : ''}` });
-    tr.addEventListener('click', () => select(c.smiles));
+    const tr = el('tr', {
+      class: `${c.ok ? '' : 'bad'}${S.selection.has(c.smiles) ? ' sel' : ''}`,
+    });
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('.rowbtn')) return;
+      if (e.metaKey || e.ctrlKey) applySelection([c.smiles], 'toggle');
+      else if (e.shiftKey && S.lastClicked) {
+        const order = sortedResults().map((x) => x.smiles);
+        const a = order.indexOf(S.lastClicked);
+        const b = order.indexOf(c.smiles);
+        if (a >= 0 && b >= 0) {
+          applySelection(order.slice(Math.min(a, b), Math.max(a, b) + 1), 'add');
+        }
+      } else applySelection([c.smiles], 'replace');
+      S.lastClicked = c.smiles;
+      select(c.smiles);
+    });
     tr.addEventListener('dblclick', () => showHit(c));
     tr.append(el('td', { class: 'l' }, String(c.rank)));
     const struct = el('td', { class: 'struct l' });
@@ -1002,9 +1249,6 @@ function depict(smiles, w, h, highlightSmarts) {
 
 function select(smiles) {
   S.selected = smiles;
-  renderTable();
-  drawPlot();
-  drawParallel();
 }
 
 function showHit(c) {
@@ -1035,260 +1279,33 @@ function showHit(c) {
   };
 }
 
-/* --------------------------------------------------------------- plots */
+/* ---------------------------------------------------------- selection */
 
-function plottableKeys() {
-  const keys = S.profile.map((p) => p.key);
-  return keys;
+/* One selection, shared by every chart, the table and the structure panels.
+   Picking points in a scatter marks the same molecules in the histogram, the
+   box plot, the profile lines and the rows below. */
+function applySelection(list, mode) {
+  if (mode === 'replace') S.selection = new Set(list);
+  else if (mode === 'add') list.forEach((k) => S.selection.add(k));
+  else if (mode === 'toggle') {
+    list.forEach((k) => {
+      if (S.selection.has(k)) S.selection.delete(k);
+      else S.selection.add(k);
+    });
+  }
+  if (!S.selection.size) S.onlySelected = false;
+  afterSelection();
 }
 
-function buildAxes() {
-  const fill = (sel, preferred, extra) => {
-    const node = $(sel);
-    const was = node.value;
-    node.innerHTML = '';
-    (extra || []).forEach(([v, l]) => node.append(el('option', { value: v }, l)));
-    plottableKeys().forEach((k) => {
-      const spec = S.profile.find((p) => p.key === k);
-      node.append(el('option', { value: k }, spec ? spec.label : k));
-    });
-    node.value = was || preferred;
-    if (!node.value) node.value = preferred;
-    node.onchange = () => { drawPlot(); save(); };
-  };
-  fill('#axisX', 'mw');
-  fill('#axisY', 'clogp');
-  fill('#axisColour', 'score', [['score', 'colour: score'], ['front', 'colour: front']]);
-}
-
-function drawPlot() {
-  const cv = $('#plot');
-  const wrap = cv.parentElement;
-  const dpr = window.devicePixelRatio || 1;
-  const w = wrap.clientWidth;
-  const h = wrap.clientHeight;
-  if (!w || !h) return;
-  cv.width = w * dpr; cv.height = h * dpr;
-  const g = cv.getContext('2d');
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
-  if (!S.results.length) {
-    g.fillStyle = css('--dim');
-    g.font = '13px system-ui';
-    g.textAlign = 'center';
-    g.fillText('The trade-off plot fills in once a run finishes.', w / 2, h / 2);
-    return;
-  }
-  const xk = $('#axisX').value;
-  const yk = $('#axisY').value;
-  const ck = $('#axisColour').value;
-  const pad = { l: 56, r: 18, t: 18, b: 40 };
-  const pts = S.results.filter((c) => Number.isFinite(c.props[xk]) && Number.isFinite(c.props[yk]));
-  if (!pts.length) return;
-  const xs = pts.map((c) => c.props[xk]);
-  const ys = pts.map((c) => c.props[yk]);
-  const xlo = Math.min(...xs); const xhi = Math.max(...xs);
-  const ylo = Math.min(...ys); const yhi = Math.max(...ys);
-  const sx = (v) => pad.l + ((v - xlo) / (xhi - xlo || 1)) * (w - pad.l - pad.r);
-  const sy = (v) => h - pad.b - ((v - ylo) / (yhi - ylo || 1)) * (h - pad.t - pad.b);
-
-  /* axes */
-  g.strokeStyle = css('--line');
-  g.fillStyle = css('--dim');
-  g.font = '11px system-ui';
-  g.lineWidth = 1;
-  g.beginPath();
-  g.moveTo(pad.l, pad.t); g.lineTo(pad.l, h - pad.b); g.lineTo(w - pad.r, h - pad.b);
-  g.stroke();
-  const ticks = (lo, hi, fn) => {
-    for (let i = 0; i <= 4; i += 1) fn(lo + ((hi - lo) * i) / 4);
-  };
-  g.textAlign = 'center';
-  ticks(xlo, xhi, (v) => { g.fillText(v.toFixed(Math.abs(v) < 10 ? 1 : 0), sx(v), h - pad.b + 15); });
-  g.textAlign = 'right';
-  ticks(ylo, yhi, (v) => { g.fillText(v.toFixed(Math.abs(v) < 10 ? 1 : 0), pad.l - 7, sy(v) + 3); });
-  const specOf = (k) => S.profile.find((p) => p.key === k) || { label: k };
-  g.fillStyle = css('--ink2');
-  g.textAlign = 'center';
-  g.fillText(specOf(xk).label, (pad.l + w - pad.r) / 2, h - 6);
-  g.save();
-  g.translate(13, (pad.t + h - pad.b) / 2);
-  g.rotate(-Math.PI / 2);
-  g.fillText(specOf(yk).label, 0, 0);
-  g.restore();
-
-  /* the ideal window of each axis, so the plot shows the profile too */
-  const band = (spec, axis) => {
-    if (!spec.use) return;
-    const a = spec.lo_ideal; const b2 = spec.hi_ideal;
-    if (a === null && b2 === null) return;
-    g.fillStyle = css('--band');
-    if (axis === 'x') {
-      const x1 = sx(Math.max(a === null ? xlo : a, xlo));
-      const x2 = sx(Math.min(b2 === null ? xhi : b2, xhi));
-      g.fillRect(x1, pad.t, x2 - x1, h - pad.t - pad.b);
-    } else {
-      const y1 = sy(Math.min(b2 === null ? yhi : b2, yhi));
-      const y2 = sy(Math.max(a === null ? ylo : a, ylo));
-      g.fillRect(pad.l, y1, w - pad.l - pad.r, y2 - y1);
-    }
-  };
-  band(specOf(xk), 'x');
-  band(specOf(yk), 'y');
-
-  /* points */
-  const colourOf = (c) => {
-    if (ck === 'front') {
-      const f = c.front || 0;
-      return ['#e0a33c', '#9b8cf0', '#45c8bf', '#6fcf88', '#7d8b9e'][Math.min(f, 4)];
-    }
-    if (ck === 'score') {
-      const t = Math.max(0, Math.min(1, c.score));
-      return `hsl(${Math.round(20 + t * 130)} 70% ${Math.round(40 + t * 14)}%)`;
-    }
-    const v = c.props[ck];
-    const spec = specOf(ck);
-    const d = spec.use ? Objectives.desirability(v, spec) : null;
-    if (d === null) return css('--neutral');
-    return `hsl(${Math.round(20 + d * 130)} 70% 52%)`;
-  };
-  /* two fronts: the one in the plane you are looking at, which is what a
-     trade-off plot means, and the one over every scored objective, which is
-     the set the search is actually chasing */
-  const specX = specOf(xk);
-  const specY = specOf(yk);
-  const planeVec = (c) => [xk, yk].map((k) => {
-    const spec = specOf(k);
-    const raw = c.props[k];
-    if (spec.dir === 'hi') return raw;
-    if (spec.dir === 'lo') return -raw;
-    return Objectives.desirability(raw, spec);
-  });
-  const okPts = pts.filter((c) => c.ok);
-  const planeFronts = Objectives.paretoFronts(okPts.map(planeVec));
-  const front2d = new Set(okPts.filter((c, i) => planeFronts.rank[i] === 0).map((c) => c.smiles));
-  const front = new Set(Objectives.frontOf(
-    S.results.map((c) => ({ props: c.props, ok: c.ok, smiles: c.smiles })), S.profile,
-  ).map((c) => c.smiles));
-  /* the front in this plane, as a staircase - the shape a trade-off has */
-  const fpts = okPts.filter((c) => front2d.has(c.smiles))
-    .sort((a, b) => a.props[xk] - b.props[xk]);
-  if (fpts.length > 1) {
-    g.strokeStyle = '#e0a33c99';
-    g.lineWidth = 1.3;
-    g.beginPath();
-    fpts.forEach((c, i) => {
-      const x = sx(c.props[xk]); const y = sy(c.props[yk]);
-      if (i === 0) g.moveTo(x, y);
-      else {
-        g.lineTo(x, sy(fpts[i - 1].props[yk]));
-        g.lineTo(x, y);
-      }
-    });
-    g.stroke();
-  }
-  pts.forEach((c) => {
-    const x = sx(c.props[xk]);
-    const y = sy(c.props[yk]);
-    const onPlane = front2d.has(c.smiles);
-    const onAll = front.has(c.smiles);
-    g.beginPath();
-    g.arc(x, y, onPlane ? 4.6 : 2.8, 0, Math.PI * 2);
-    g.fillStyle = c.ok ? colourOf(c) : css('--muted-dot');
-    g.fill();
-    if (onAll) {
-      g.beginPath();
-      g.arc(x, y, onPlane ? 6.6 : 5, 0, Math.PI * 2);
-      g.strokeStyle = css('--ring');
-      g.lineWidth = 1;
-      g.stroke();
-    }
-  });
-  if (S.selected) {
-    const c = pts.find((p) => p.smiles === S.selected);
-    if (c) {
-      g.beginPath();
-      g.arc(sx(c.props[xk]), sy(c.props[yk]), 8, 0, Math.PI * 2);
-      g.strokeStyle = css('--accent');
-      g.lineWidth = 2;
-      g.stroke();
-    }
-  }
-  $('#plotLegend').innerHTML = `<b style="color:var(--accent)">●</b> front in this plane`
-    + ` (${front2d.size})<br><span style="color:var(--ink2)">○ front over all`
-    + ` ${S.profile.filter((p) => p.use).length} objectives (${front.size})</span><br>`
-    + '<span style="color:var(--dim)">● fails a filter · shaded: the ideal window</span>';
-  cv.onclick = (e) => {
-    const r = cv.getBoundingClientRect();
-    const mx = e.clientX - r.left; const my = e.clientY - r.top;
-    let best = null; let bd = 1e9;
-    pts.forEach((c) => {
-      const d = (sx(c.props[xk]) - mx) ** 2 + (sy(c.props[yk]) - my) ** 2;
-      if (d < bd) { bd = d; best = c; }
-    });
-    if (best && bd < 400) select(best.smiles);
-  };
-}
-
-function drawParallel() {
-  const cv = $('#parallel');
-  const wrap = cv.parentElement;
-  const dpr = window.devicePixelRatio || 1;
-  const w = wrap.clientWidth; const h = wrap.clientHeight;
-  if (!w || !h) return;
-  cv.width = w * dpr; cv.height = h * dpr;
-  const g = cv.getContext('2d');
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
-  const specs = S.profile.filter((p) => p.use);
-  if (!S.results.length || !specs.length) {
-    g.fillStyle = css('--dim');
-    g.font = '13px system-ui';
-    g.textAlign = 'center';
-    g.fillText('Each line is one candidate, one axis per scored objective.', w / 2, h / 2);
-    return;
-  }
-  const pad = { l: 40, r: 30, t: 26, b: 42 };
-  const n = specs.length;
-  const ax = (i) => pad.l + (i * (w - pad.l - pad.r)) / Math.max(1, n - 1);
-  const y = (d) => h - pad.b - d * (h - pad.t - pad.b);
-  g.strokeStyle = css('--line');
-  specs.forEach((s, i) => {
-    g.beginPath();
-    g.moveTo(ax(i), pad.t);
-    g.lineTo(ax(i), h - pad.b);
-    g.stroke();
-  });
-  const rows = sortedResults().slice(0, 120);
-  rows.forEach((c) => {
-    g.beginPath();
-    specs.forEach((s, i) => {
-      const d = Objectives.desirability(c.props[s.key], s);
-      const px = ax(i); const py = y(d);
-      if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
-    });
-    const t = Math.max(0, Math.min(1, c.score));
-    g.strokeStyle = c.smiles === S.selected ? css('--accent')
-      : `hsla(${Math.round(20 + t * 130)} 70% 55% / ${c.ok ? 0.33 : 0.12})`;
-    g.lineWidth = c.smiles === S.selected ? 2.4 : 1;
-    g.stroke();
-  });
-  g.fillStyle = css('--ink2');
-  g.font = '11px system-ui';
-  g.textAlign = 'center';
-  specs.forEach((s, i) => {
-    g.fillText(s.short, ax(i), h - pad.b + 16);
-    const c = S.results.find((x) => x.smiles === S.selected);
-    if (c) {
-      g.fillStyle = css('--accent');
-      g.fillText(fmt(c.props[s.key], s.decimals), ax(i), h - pad.b + 30);
-      g.fillStyle = css('--ink2');
-    }
-  });
-  g.textAlign = 'left';
-  g.fillStyle = css('--dim');
-  g.fillText('desirability 1', 6, pad.t + 4);
-  g.fillText('0', 6, h - pad.b);
+function afterSelection() {
+  const n = S.selection.size;
+  $('#selInfo').textContent = n ? `${n.toLocaleString()} selected` : '';
+  $('#btnSelClear').hidden = !n;
+  $('#btnSelOnly').hidden = !n;
+  $('#btnSelOnly').textContent = S.onlySelected ? 'Show all again' : 'Keep only these';
+  Charts.redrawAll();
+  renderTable();
+  renderSeries();
 }
 
 /* ----------------------------------------------------------- 3D windows */
@@ -1384,8 +1401,18 @@ function showInWindow(kind, c) {
     return;
   }
   if (!S.queryMolblock) {
-    toast('Tick “use the first structure as a 3D shape query” first — an overlay'
-      + ' needs something to overlay onto.', true);
+    /* no reference yet: build it rather than refusing, since asking for an
+       overlay is asking for exactly that */
+    toast('Building the 3D query from the first structure…');
+    $('#use3d').checked = true;
+    ensureShapeObjectives();
+    prepareQuery3D().then(
+      () => {
+        Viewers.list().filter((p) => p.kind === 'overlay').forEach(seedReferences);
+        showInWindow('overlay', c);
+      },
+      () => toast('No 3D conformer could be built for the first structure.', true),
+    );
     return;
   }
   if (c.molblock) {
@@ -1503,6 +1530,7 @@ function panelMenu(panel, anchor) {
 
 function renderSeries() {
   const host = $('#rgroups');
+  if (S.tableMode !== 'series') return;
   if (!S.results.length || !S.rdkit) {
     host.innerHTML = '<div class="empty">Once there are hits, this shows them against their'
       + ' common scaffold.</div>';
@@ -1529,7 +1557,9 @@ function renderSeries() {
       <div class="s">${c.smiles.length > 34 ? `${c.smiles.slice(0, 34)}…` : c.smiles}</div>
     </div>`).join('');
   $$('#rgroups .rgcard').forEach((card, i) => {
-    card.addEventListener('click', () => select(top[i].smiles));
+    card.addEventListener('click', (e) => {
+      applySelection([top[i].smiles], (e.metaKey || e.ctrlKey) ? 'toggle' : 'replace');
+    });
   });
 }
 
@@ -1735,7 +1765,6 @@ function applyTheme(choice, quiet) {
   if (document.documentElement.dataset.theme !== resolved) {
     document.documentElement.dataset.theme = resolved;
   }
-  $('#theme').value = choice;
   const brand = (S.config && S.config.branding) || {};
   const accent = resolved === 'light' ? (brand.accentLight || brand.accent) : brand.accent;
   if (accent) document.documentElement.style.setProperty('--accent', accent);
@@ -1755,8 +1784,7 @@ function applyTheme(choice, quiet) {
   depictCache.clear();
   if (!quiet || true) {
     renderCurves();
-    drawPlot();
-    drawParallel();
+    Charts.redrawAll();
     renderSeries();
     renderTable();
     if (globalThis.Viewers) Viewers.themeChanged();
@@ -1876,7 +1904,23 @@ function wire() {
   $$('#layoutSeg button').forEach((b) => {
     b.onclick = () => Viewers.setLayout(b.dataset.layout);
   });
-  $('#theme').onchange = (e) => applyTheme(e.target.value);
+  $('#btnSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
+  $('#btnRunSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
+  $('#btnSettingsClose').onclick = () => $('#dlgSettings').close();
+  $('#patterns').onchange = (e) => loadPattern(e.target.value);
+  $('#btnPatternNew').onclick = () => {
+    $('#patternName').value = '';
+    $('#dlgPattern').showModal();
+    $('#patternName').focus();
+  };
+  $('#btnPatternCancel').onclick = () => $('#dlgPattern').close();
+  $('#btnPatternSave').onclick = () => {
+    const name = $('#patternName').value.trim();
+    if (!name) return;
+    savePattern(name);
+    $('#dlgPattern').close();
+  };
+  $('#btnPatternDelete').onclick = () => deletePattern($('#patterns').value);
   $('#btnExportCsv').onclick = exportCsv;
   $('#btnExportSdf').onclick = exportSdf;
   $('#btnProfileSave').onclick = () => download(
@@ -1894,7 +1938,7 @@ function wire() {
       if (j.expression) $('#expression').value = j.expression;
       buildModes();
       renderCurves();
-      buildAxes();
+      Charts.redrawAll();
       save();
       if (S.results.length) rescore();
       toast('Profile loaded.');
@@ -1983,14 +2027,25 @@ function wire() {
     $('#dlgSketch').close();
   };
 
-  /* tabs */
-  $$('#tabs .tab').forEach((t) => {
-    t.onclick = () => {
-      $$('#tabs .tab').forEach((x) => x.classList.toggle('on', x === t));
-      $$('.pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === t.dataset.pane));
-      if (t.dataset.pane === 'plot') drawPlot();
-      if (t.dataset.pane === 'parallel') drawParallel();
-      if (t.dataset.pane === 'rgroups') renderSeries();
+  /* charts */
+  $('#btnChartScatter').onclick = () => Charts.open('scatter');
+  $('#btnChartHist').onclick = () => Charts.open('histogram', { x: 'score' });
+  $('#btnChartBox').onclick = () => Charts.open('box', { x: 'clogp', split: 'front' });
+  $('#btnChartProfile').onclick = () => Charts.open('parallel');
+  $$('#chartLayoutSeg button').forEach((b) => {
+    b.onclick = () => Charts.setLayout(b.dataset.layout);
+  });
+  $('#btnSelClear').onclick = () => applySelection([], 'replace');
+  $('#btnSelOnly').onclick = () => {
+    S.onlySelected = !S.onlySelected;
+    afterSelection();
+  };
+  $$('#tableModeSeg button').forEach((b) => {
+    b.onclick = () => {
+      S.tableMode = b.dataset.mode;
+      $$('#tableModeSeg button').forEach((x) => x.classList.toggle('on', x === b));
+      renderTable();
+      renderSeries();
     };
   });
 
@@ -2001,20 +2056,26 @@ function wire() {
       node.classList.add('dragging');
       const move = (ev) => {
         if (axis === 'd') {
+          /* the handle under the structure dock sets how much room the table
+             gets; the one above it sets the charts */
           const work = $('#work').getBoundingClientRect();
-          const pct = Math.max(18, Math.min(72, ((work.bottom - ev.clientY) / work.height) * 100));
+          const views = $('.viewwrap').getBoundingClientRect();
+          const pct = Math.max(12, Math.min(70,
+            ((work.bottom - ev.clientY - 6) / work.height) * 100));
           document.documentElement.style.setProperty('--dock-size', `${pct}%`);
+          Charts.redrawAll();
           Viewers.resizeAll();
         } else if (axis === 'v') {
           const w = Math.max(300, Math.min(640, ev.clientX));
           document.documentElement.style.setProperty('--rail-w', `${w}px`);
         } else {
           const work = $('#work').getBoundingClientRect();
-          const pct = Math.max(18, Math.min(78, ((ev.clientY - work.top) / work.height) * 100));
-          document.documentElement.style.setProperty('--viewer-h', `${pct}%`);
+          const pct = Math.max(14, Math.min(74, ((ev.clientY - work.top) / work.height) * 100));
+          document.documentElement.style.setProperty('--view-size', `${pct}%`);
+          Charts.redrawAll();
         }
-        drawPlot();
-        drawParallel();
+        Charts.redrawAll();
+        Viewers.resizeAll();
       };
       const up = () => {
         node.classList.remove('dragging');
@@ -2028,7 +2089,11 @@ function wire() {
   drag($('#gutterV'), 'v');
   drag($('#gutterH'), 'h');
   drag($('#gutterD'), 'd');
-  window.addEventListener('resize', () => { drawPlot(); drawParallel(); renderCurves(); });
+  window.addEventListener('resize', () => {
+    Charts.redrawAll();
+    Viewers.resizeAll();
+    renderCurves();
+  });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !S.running) run();
   });

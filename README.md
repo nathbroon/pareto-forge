@@ -62,6 +62,10 @@ ranking it behaves like NSGA-II and with desirability like a fitness tournament.
 * **An expression you write** — arithmetic over the property keys, e.g.
   `qed*3 - 0.4*sync + 0.5*shape`, or `-(dock)/heavy` for a ligand-efficiency drive.
 
+Curves are edited where they are drawn: drag a handle to move a limit, or type
+the four numbers. A profile you want again can be **saved by name** and brought
+back from the list, and exported as JSON to share.
+
 Any objective can also be marked as a **filter**, in which case its outer limits
 are hard and candidates that break them rank behind everything feasible. Profiles
 export and import as JSON, so a house profile can be kept in version control and
@@ -88,13 +92,22 @@ Three objectives are costly, so they are tiered:
   dishonest about what a browser can do.
 * **Novelty**, as one minus the highest Morgan similarity to the starting set.
 
-**Looking at the answer**
+**Looking at the answer.** The page is three decks: views on top, structures in
+the middle, hits below, each resizable by the handle between them.
 
-A trade-off plot on any two properties, with the front in that plane drawn as a
-staircase and the front over all objectives ringed; a parallel-coordinates view
-of the whole profile; a series view that finds the common substructure of the top
-hits and highlights it; and a sortable table with structures,
-desirability-coloured cells and the reason a candidate failed. CSV and SDF out.
+**Views** are charts you add as you need them — scatter, histogram, box and
+whisker, and the profile as parallel coordinates — arranged as a grid, rows or
+columns. They share one selection: drag a box on the scatter and the same
+molecules light up in the histogram, in the box plot, in the profile lines and
+in the table. Click a histogram bin or a box to take that group, hold Cmd or
+Ctrl to add to what is already picked, and use *Keep only these* to narrow every
+view to the selection. Each chart says how many candidates it is showing and how
+many of them are selected. A scatter zooms with the wheel or a shift-drag, and
+double-click puts it back.
+
+The table is sortable, carries the structures and the per-property desirability
+colouring, and switches to a **series** view that finds the common substructure
+of the top hits and highlights it. CSV and SDF out.
 
 **Structure panels.** 3D lives in a dock across the middle of the page, between
 the plots and the table, so what you are looking at sits beside the numbers
@@ -127,8 +140,10 @@ toggle, and an `add` menu for the obvious things — the query, the selected hit
 the best five, every pose docked so far. An empty panel says what it is waiting
 for rather than showing nothing.
 
-**Appearance.** Light and dark, either pinned or following the system, or turned
-over by the clock: `By time of day` is light between 07:00 and 19:00 on the
+**Settings.** The knobs — random seed, conformers per candidate, how much of each
+batch gets the 3D tier, candidate caps, and the appearance — live behind the
+Settings button, so the page itself stays about the design. Light and dark,
+either pinned or following the system, or turned over by the clock: `By time of day` is light between 07:00 and 19:00 on the
 machine's own clock and re-checks itself every few minutes, so a session that
 runs into the evening turns over on its own. Everything — plots, desirability
 curves, structure depictions, the 3D backgrounds and the native controls — reads
