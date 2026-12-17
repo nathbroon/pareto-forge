@@ -116,7 +116,7 @@ window.addEventListener('message', (e) => {
   if (e.origin !== window.location.origin || !e.data || e.data.type !== 'panel') return;
   state = Object.assign(state, e.data);
   document.documentElement.dataset.theme = e.data.theme || 'dark';
-  document.title = `${e.data.title} — Pareto Forge`;
+  document.title = `${e.data.title} — Edgeworth`;
   $('#kind').textContent = e.data.title;
   $('#kind').className = `kind ${e.data.kind}`;
   $('#frame').textContent = e.data.frame || '';

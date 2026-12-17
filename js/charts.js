@@ -16,10 +16,11 @@
    Classic script. Copyright (c) 2026 Nathan Brown, Croftware. MIT. */
 
 const CHART_TYPES = {
-  scatter: { label: 'Scatter', axes: ['x', 'y', 'colour'] },
-  histogram: { label: 'Histogram', axes: ['x', 'colour'] },
-  box: { label: 'Box and whisker', axes: ['props', 'split', 'scale', 'colour'] },
-  parallel: { label: 'Profile', axes: ['colour'] },
+  scatter: { label: 'Scatter', icon: 'scatter', axes: ['x', 'y', 'colour'] },
+  histogram: { label: 'Histogram', icon: 'histogram', axes: ['x', 'colour'] },
+  box: { label: 'Box and whisker', icon: 'box', axes: ['props', 'split', 'scale', 'colour'] },
+  parallel: { label: 'Profile', icon: 'parallel', axes: ['colour'] },
+  model: { label: 'Model fit', icon: 'modelfit', axes: ['model', 'colour'] },
 };
 
 /* Bands for a continuous colouring, and the palette a categorical one uses. */
@@ -38,7 +39,12 @@ const Charts = (() => {
     dock = dockEl;
     api = handlers || {};
     let saved = 'grid';
-    try { saved = localStorage.getItem('pareto-forge-chart-layout') || 'grid'; } catch (err) { /* fine */ }
+    try { saved = localStorage.getItem('edgeworth-chart-layout') || 'grid'; } catch (err) { /* fine */ }
+    Windows.register(dock, {
+      child: '.chart',
+      handle: '.chead',
+      onChange: () => { if (api.onGeometry) api.onGeometry(); redrawAll(); },
+    });
     setLayout(saved);
   }
 
@@ -78,7 +84,8 @@ const Charts = (() => {
   function setLayout(mode) {
     layout = mode;
     dock.className = `viewdock ${mode}`;
-    try { localStorage.setItem('pareto-forge-chart-layout', mode); } catch (err) { /* fine */ }
+    try { localStorage.setItem('edgeworth-chart-layout', mode); } catch (err) { /* fine */ }
+    Windows.sync(dock);
     if (api.onLayout) api.onLayout(mode);
     redrawAll();
   }
@@ -107,6 +114,7 @@ const Charts = (() => {
     if (type === 'histogram') chart.x = chart.x || 'score';
     build(chart);
     charts.push(chart);
+    Windows.sync(dock);
     if (api.onCount) api.onCount(charts.length);
     draw(chart);
     return chart;
@@ -118,15 +126,14 @@ const Charts = (() => {
     el.dataset.id = chart.id;
     el.innerHTML = `
       <header class="chead">
-        <select class="ctype" title="What this chart shows"></select>
+        <button class="pbtn ctype" data-tip="What this chart shows"></button>
         <span class="caxes"></span>
-        <span class="cspace"></span>
         <span class="cgroup">
           <span class="ccount"></span>
           <button class="pbtn" data-act="reset" title="Back to the whole range">reset</button>
-          <button class="pbtn" data-act="left" title="Move this chart earlier">◀</button>
-          <button class="pbtn" data-act="right" title="Move this chart later">▶</button>
-          <button class="pbtn" data-act="close" title="Close this chart">✕</button>
+          <button class="pbtn" data-act="left" title="Move this chart earlier">earlier</button>
+          <button class="pbtn" data-act="right" title="Move this chart later">later</button>
+          <button class="pbtn" data-act="close" title="Close this chart">close</button>
         </span>
       </header>
       <div class="cbody"><canvas></canvas><div class="ctip" hidden></div></div>`;
@@ -134,19 +141,30 @@ const Charts = (() => {
     chart.el = el;
     chart.canvas = el.querySelector('canvas');
 
-    const typeSel = el.querySelector('.ctype');
-    Object.entries(CHART_TYPES).forEach(([id, t]) => {
-      const o = document.createElement('option');
-      o.value = id;
-      o.textContent = t.label;
-      typeSel.appendChild(o);
-    });
-    typeSel.value = chart.type;
-    typeSel.onchange = () => {
-      chart.type = typeSel.value;
-      chart.view = null;
-      buildAxes(chart);
-      draw(chart);
+    UI.iconifyButtons(el, { reset: 'zoom', left: 'prev', right: 'next', close: 'close' });
+
+    /* The chart kind is picked from a menu of icons rather than a dropdown of
+       words: the shapes say what the charts are faster than their names do. */
+    const typeBtn = el.querySelector('.ctype');
+    const paintType = () => {
+      UI.setButtonIcon(typeBtn, CHART_TYPES[chart.type].icon,
+        `${CHART_TYPES[chart.type].label} — click to change`);
+    };
+    paintType();
+    typeBtn.onclick = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      UI.popupMenu(r.left, r.bottom + 4, Object.entries(CHART_TYPES).map(([id, t]) => ({
+        label: t.label,
+        icon: t.icon,
+        radio: () => chart.type === id,
+        run: () => {
+          chart.type = id;
+          chart.view = null;
+          paintType();
+          buildAxes(chart);
+          draw(chart);
+        },
+      })));
     };
 
     el.querySelector('[data-act=close]').onclick = () => close(chart);
@@ -220,6 +238,32 @@ const Charts = (() => {
       sel('split', chart.split, [['none', 'all together'], ['front', 'by Pareto front'],
         ['feasible', 'by filters'], ['quartile', 'by score quartile']]);
       sel('colour', chart.colour, [['none', 'one colour']]);
+    } else if (chart.type === 'model') {
+      const names = (globalThis.Models ? Models.list() : []).map((m) => m.name);
+      const pick = document.createElement('select');
+      pick.className = 'caxis';
+      pick.title = 'Which model';
+      for (const n of (names.length ? names : ['—'])) {
+        const o = document.createElement('option');
+        o.value = n; o.textContent = n;
+        pick.appendChild(o);
+      }
+      if (chart.model) pick.value = chart.model;
+      pick.onchange = () => { chart.model = pick.value; draw(chart); };
+      host.appendChild(pick);
+      const view = document.createElement('select');
+      view.className = 'caxis';
+      view.title = 'Which view of the fit';
+      [['test', 'held-out set'], ['cv', 'cross-validation'], ['all', 'training and test'],
+        ['williams', 'applicability domain'], ['roc', 'ROC curve']].forEach(([v, l]) => {
+        const o = document.createElement('option');
+        o.value = v; o.textContent = l;
+        view.appendChild(o);
+      });
+      const rep = chart.model && globalThis.Models ? Models.report(chart.model) : null;
+      view.value = chart.fitView || (rep && rep.task === 'classification' ? 'roc' : 'test');
+      view.onchange = () => { chart.fitView = view.value; draw(chart); };
+      host.appendChild(view);
     } else {
       sel('colour', chart.colour, [['none', 'one colour']]);
     }
@@ -289,6 +333,7 @@ const Charts = (() => {
     const at = charts.indexOf(chart);
     if (at >= 0) charts.splice(at, 1);
     chart.el.remove();
+    Windows.sync(dock);
     if (api.onCount) api.onCount(charts.length);
   }
 
@@ -320,7 +365,7 @@ const Charts = (() => {
     return { g, w, h };
   }
 
-  function axesFrame(g, w, h, pad, xlo, xhi, ylo, yhi, xLabel, yLabel, yTicksAre) {
+  function axesFrame(g, w, h, pad, xlo, xhi, ylo, yhi, xLabel, yLabel, yTicksAre, xTicks) {
     g.strokeStyle = css('--line');
     g.fillStyle = css('--dim');
     g.font = '11px system-ui';
@@ -333,10 +378,14 @@ const Charts = (() => {
     const fmt = (v) => (Math.abs(v) >= 1000 ? v.toFixed(0)
       : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
     g.textAlign = 'center';
-    for (let i = 0; i <= 4; i += 1) {
-      const v = xlo + ((xhi - xlo) * i) / 4;
-      const x = pad.l + (i / 4) * (w - pad.l - pad.r);
-      g.fillText(fmt(v), x, h - pad.b + 15);
+    /* a box chart's x axis is categorical: its groups are labelled underneath
+       and numeric ticks there would be meaningless */
+    if (xTicks !== false) {
+      for (let i = 0; i <= 4; i += 1) {
+        const v = xlo + ((xhi - xlo) * i) / 4;
+        const x = pad.l + (i / 4) * (w - pad.l - pad.r);
+        g.fillText(fmt(v), x, h - pad.b + 15);
+      }
     }
     g.textAlign = 'right';
     for (let i = 0; i <= 4; i += 1) {
@@ -466,6 +515,7 @@ const Charts = (() => {
     const frame = sized(chart);
     if (!frame) return;
     const { g, w, h } = frame;
+    if (chart.type === 'model') { drawModelFit(chart, g, w, h); return; }
     const all = results();
     if (!all.length) {
       g.fillStyle = css('--dim');
@@ -479,6 +529,143 @@ const Charts = (() => {
     else if (chart.type === 'histogram') drawHistogram(chart, g, w, h, all);
     else if (chart.type === 'box') drawBox(chart, g, w, h, all);
     else drawParallel(chart, g, w, h, all);
+  }
+
+
+  /* ------------------------------------------------------- model fit */
+
+  /* Observed against predicted for a trained model, with the identity line
+     and the held-out set marked out from the training set. The point of the
+     plot is the test set: the training points are there to show how much
+     better the fit is than the prediction, which is the thing a QSAR report
+     is for. */
+  function drawModelFit(chart, g, w, h) {
+    const names = (globalThis.Models ? Models.list() : []).map((m) => m.name);
+    if (!chart.model || !names.includes(chart.model)) chart.model = names[0] || null;
+    const rep = chart.model && globalThis.Models ? Models.report(chart.model) : null;
+    if (!rep) {
+      g.fillStyle = css('--dim');
+      g.font = '13px system-ui';
+      g.textAlign = 'center';
+      g.fillText(names.length ? 'That model has no stored report to plot.'
+        : 'Build a model and its fit appears here.', w / 2, h / 2);
+      countLine(chart, 0, 0);
+      return;
+    }
+    const mode = chart.fitView || (rep.task === 'classification' ? 'roc' : 'test');
+    if (mode === 'roc') { drawRoc(chart, g, w, h, rep); return; }
+    if (mode === 'williams') { drawWilliams(chart, g, w, h, rep); return; }
+
+    const sets = [];
+    if (mode !== 'test') sets.push({ pts: rep.points.train, colour: css('--muted-dot'), label: 'training' });
+    if (mode === 'cv') sets.push({ pts: rep.points.cv, colour: css('--cool'), label: 'cross-validated' });
+    sets.push({ pts: rep.points.test, colour: css('--accent'), label: 'held out' });
+
+    const every = sets.flatMap((s) => s.pts).filter((p) => Number.isFinite(p.pred) && Number.isFinite(p.obs));
+    if (!every.length) { countLine(chart, 0, 0); return; }
+    let lo = Math.min(...every.map((p) => Math.min(p.obs, p.pred)));
+    let hi = Math.max(...every.map((p) => Math.max(p.obs, p.pred)));
+    const padv = (hi - lo) * 0.06 || 1;
+    lo -= padv; hi += padv;
+    const pad = { l: 56, r: 14, t: 14, b: 38 };
+    const X = (v) => pad.l + ((v - lo) / (hi - lo)) * (w - pad.l - pad.r);
+    const Y = (v) => h - pad.b - ((v - lo) / (hi - lo)) * (h - pad.t - pad.b);
+
+    axesFrame(g, w, h, pad, lo, hi, lo, hi, `observed ${rep.endpoint || ''}`, 'predicted');
+
+    g.strokeStyle = css('--muted-line');
+    g.setLineDash([4, 4]);
+    g.beginPath();
+    g.moveTo(X(lo), Y(lo));
+    g.lineTo(X(hi), Y(hi));
+    g.stroke();
+    g.setLineDash([]);
+
+    for (const set of sets) {
+      g.fillStyle = set.colour;
+      for (const p of set.pts) {
+        if (!Number.isFinite(p.pred)) continue;
+        g.beginPath();
+        g.arc(X(p.obs), Y(p.pred), set.label === 'held out' ? 3.4 : 2.4, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+
+    const s = mode === 'cv' ? rep.cv : rep.external;
+    g.fillStyle = css('--ink2');
+    g.font = '11.5px system-ui';
+    g.textAlign = 'left';
+    const bits = rep.task === 'classification'
+      ? [`AUC ${s.auc.toFixed(2)}`, `MCC ${s.mcc.toFixed(2)}`]
+      : [`Q² ${s.q2.toFixed(2)}`, `RMSE ${s.rmse.toFixed(2)}`, `k ${s.k.toFixed(2)}`];
+    g.fillText(`${chart.model} · ${mode === 'cv' ? 'cross-validation' : 'test set'} · ${bits.join('  ')}`,
+      pad.l + 6, pad.t + 12);
+    countLine(chart, rep.nTest, rep.n);
+  }
+
+  /* The Williams plot: standardised residual against leverage, with the
+     warning limits drawn in. Anything beyond h* is an extrapolation and
+     anything beyond three standard residuals is an outlier. */
+  function drawWilliams(chart, g, w, h, rep) {
+    const pts = rep.points.test.filter((p) => Number.isFinite(p.h));
+    if (!pts.length) {
+      g.fillStyle = css('--dim');
+      g.textAlign = 'center';
+      g.font = '13px system-ui';
+      g.fillText('No leverage was computed for this model.', w / 2, h / 2);
+      return;
+    }
+    const res = pts.map((p) => p.obs - p.pred);
+    const sd = Math.sqrt(res.reduce((a, b) => a + b * b, 0) / Math.max(1, res.length - 1)) || 1;
+    const std = res.map((r) => r / sd);
+    const hStar = rep.domain.hStar || Math.max(...pts.map((p) => p.h));
+    const xhi = Math.max(hStar * 1.25, ...pts.map((p) => p.h)) * 1.05;
+    const ylim = Math.max(3.5, ...std.map(Math.abs)) * 1.1;
+    const pad = { l: 52, r: 14, t: 14, b: 38 };
+    const X = (v) => pad.l + (v / xhi) * (w - pad.l - pad.r);
+    const Y = (v) => h - pad.b - ((v + ylim) / (2 * ylim)) * (h - pad.t - pad.b);
+    axesFrame(g, w, h, pad, 0, xhi, -ylim, ylim, 'leverage h', 'standardised residual');
+    g.strokeStyle = css('--bad');
+    g.setLineDash([5, 4]);
+    for (const level of [3, -3]) {
+      g.beginPath(); g.moveTo(pad.l, Y(level)); g.lineTo(w - pad.r, Y(level)); g.stroke();
+    }
+    g.beginPath(); g.moveTo(X(hStar), pad.t); g.lineTo(X(hStar), h - pad.b); g.stroke();
+    g.setLineDash([]);
+    pts.forEach((p, i) => {
+      const bad = Math.abs(std[i]) > 3 || p.h > hStar;
+      g.fillStyle = bad ? css('--bad') : css('--accent');
+      g.beginPath();
+      g.arc(X(p.h), Y(std[i]), 3.2, 0, Math.PI * 2);
+      g.fill();
+    });
+    g.fillStyle = css('--ink2');
+    g.font = '11.5px system-ui';
+    g.textAlign = 'left';
+    g.fillText(`${chart.model} · applicability domain · h* = ${hStar.toFixed(3)}`, pad.l + 6, pad.t + 12);
+    countLine(chart, pts.filter((p, i) => Math.abs(std[i]) <= 3 && p.h <= hStar).length, pts.length);
+  }
+
+  function drawRoc(chart, g, w, h, rep) {
+    const pad = { l: 52, r: 14, t: 14, b: 38 };
+    const X = (v) => pad.l + v * (w - pad.l - pad.r);
+    const Y = (v) => h - pad.b - v * (h - pad.t - pad.b);
+    axesFrame(g, w, h, pad, 0, 1, 0, 1, 'false positive rate', 'true positive rate');
+    g.strokeStyle = css('--muted-line');
+    g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(X(0), Y(0)); g.lineTo(X(1), Y(1)); g.stroke();
+    g.setLineDash([]);
+    g.strokeStyle = css('--accent');
+    g.lineWidth = 2;
+    g.beginPath();
+    (rep.roc || []).forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))));
+    g.stroke();
+    g.lineWidth = 1;
+    g.fillStyle = css('--ink2');
+    g.font = '11.5px system-ui';
+    g.textAlign = 'left';
+    g.fillText(`${chart.model} · AUC ${rep.external.auc.toFixed(3)}`, pad.l + 6, pad.t + 12);
+    countLine(chart, rep.nTest, rep.n);
   }
 
   function scatterScales(chart, w, h, pts, padRight) {
@@ -746,7 +933,7 @@ const Charts = (() => {
     const yLabel = chart.scale === 'desirability' ? 'desirability'
       : chart.scale === 'z' ? 'standardised'
         : (props.length === 1 ? labelOf(props[0]) : 'value');
-    axesFrame(g, w, h, pad, 0, 1, lo, hi, '', yLabel);
+    axesFrame(g, w, h, pad, 0, 1, lo, hi, '', yLabel, null, false);
     /* the x axis is categorical, so its numeric ticks are painted over */
     g.fillStyle = css('--card');
     g.fillRect(pad.l + 1, h - pad.b + 4, w - pad.l - pad.r, 18);
@@ -912,6 +1099,9 @@ const Charts = (() => {
 
     cv.addEventListener('pointerdown', (e) => {
       const [x, y] = pos(e);
+      /* a model fit is about the model's own molecules, not the hits, so it
+         takes no part in the shared selection */
+      if (chart.type === 'model') return;
       cv.setPointerCapture(e.pointerId);
       if (chart.type === 'parallel' && chart.scales) {
         const { ax, specs } = chart.scales;
@@ -1068,10 +1258,59 @@ const Charts = (() => {
     draw(chart);
   }
 
+  /* Set the colour field on every chart that has one — the quick way to make
+     the whole wall of charts tell the same story. */
+  function colourAll(key) {
+    for (const c of charts) {
+      if (CHART_TYPES[c.type].axes.includes('colour')) {
+        c.colour = key;
+        if (c.head) buildHead(c);
+        draw(c);
+      }
+    }
+  }
+
+  /* The charts as plain data, for a bench file. The zoom and brush go with
+     them: where someone had zoomed in is part of what they were looking at. */
+  function describe() {
+    return charts.map((c) => ({
+      id: c.id,
+      type: c.type,
+      x: c.x,
+      y: c.y,
+      colour: c.colour,
+      split: c.split,
+      props: c.props,
+      scale: c.scale,
+      bins: c.bins,
+      model: c.model,
+      fitView: c.fitView,
+      view: c.view,
+    }));
+  }
+
+  /* Rebuilding from a bench: the count callback is held back, or the page
+     would helpfully open a scatter into the empty dock halfway through. */
+  function restore(list) {
+    const notify = api.onCount;
+    api.onCount = null;
+    try {
+      closeAll();
+      for (const spec of list || []) open(spec.type, spec);
+    } finally {
+      api.onCount = notify;
+    }
+    if (!charts.length) open('scatter', { x: 'mw', y: 'clogp', colour: 'score' });
+    if (api.onCount) api.onCount(charts.length);
+  }
+
   return {
     init,
+    describe,
+    restore,
     open,
     close,
+    colourAll,
     closeAll,
     redrawAll,
     setLayout,

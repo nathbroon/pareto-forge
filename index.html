@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Pareto Forge — multi-objective molecular design in the browser</title>
+<title>Edgeworth — multi-objective molecular design in the browser</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- Structures entered here stay in the browser. The policy below is what
      enforces that: the only outside host it can reach is the PDB file service,
@@ -25,7 +25,7 @@
   object-src 'none';
   base-uri 'none';
   form-action 'none'">
-<meta name="claude:search" content="Pareto Forge is a desktop tool for multi-objective molecular design that runs entirely in the browser. You give it seed structures, choose how new molecules are built - de novo graph genetic algorithm, fragment growing or linking, scaffold and R-group enumeration, reaction enumeration, matched-pair transforms, or library screening - and define a profile of properties with desirability curves, probability of success, Pareto ranking or your own expression. It returns a ranked table of designed compounds with a trade-off plot, parallel-coordinates profile view, 3D overlay and series analysis.">
+<meta name="claude:search" content="Edgeworth is a desktop tool for multi-objective molecular design that runs entirely in the browser. You give it seed structures, choose how new molecules are built - de novo graph genetic algorithm, fragment growing or linking, scaffold and R-group enumeration, reaction enumeration, matched-pair transforms, or library screening - and define a profile of properties with desirability curves, probability of success, Pareto ranking or your own expression. It returns a ranked table of designed compounds with a trade-off plot, parallel-coordinates profile view, 3D overlay and series analysis.">
 <meta name="description" content="Design molecules against several objectives at once: de novo, fragment growing and linking, scaffold and reaction enumeration, matched-pair transforms, with properties, 3D shape and docking. Runs entirely in the browser.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>⬢</text></svg>">
 <script src="coi-serviceworker.js"></script>
@@ -67,12 +67,14 @@
   ::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:6px}
   ::-webkit-scrollbar-track{background:transparent}
 
-  header{height:52px;display:flex;align-items:center;gap:14px;padding:0 16px;
+  /* the page header only: panel and chart headers are <header> too, and a
+     fixed height here used to squash them */
+  body>header{height:52px;display:flex;align-items:center;gap:14px;padding:0 16px;
          border-bottom:1px solid var(--line);background:var(--rail)}
   .brand{display:flex;align-items:baseline;gap:9px;font-weight:650;letter-spacing:.1px}
   .brand .mark{color:var(--accent);font-size:17px}
   .brand .tag{font-weight:400;font-size:12.5px;color:var(--dim)}
-  header .spacer{flex:1}
+  body>header .spacer{flex:1}
   .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
         background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--ink2)}
   .pill b{color:var(--ink);font-weight:600}
@@ -112,16 +114,28 @@
   .viewdock.rows{grid-template-columns:1fr}
   .viewdock.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:1fr}
   .chart{display:flex;flex-direction:column;min-height:270px;min-width:0;background:var(--card);
-         border:1px solid var(--line);border-radius:11px;overflow:hidden}
-  .chead{display:flex;align-items:center;gap:6px;padding:5px 7px;background:var(--rail);
-         border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
+         border:1px solid var(--line);border-radius:11px;overflow:hidden;
+         container-type:inline-size}
+  /* a grid, not a wrapping flex row: with three cells the row grows to fit
+     whatever the axis controls need, so a narrow chart pushes its header taller
+     instead of spilling its buttons over the plot */
+  .chead{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
+         gap:6px;padding:5px 7px;background:var(--rail);
+         border-bottom:1px solid var(--line);flex:none}
   .chead select{width:auto;max-width:136px;padding:2px 6px;font-size:11px;
                 border-radius:6px;text-overflow:ellipsis}
   .ctype{font-weight:650}
   .caxes{display:flex;gap:4px;flex-wrap:wrap}
   .cspace{flex:1}
-  .cgroup{display:flex;align-items:center;gap:4px;margin-left:auto}
+  .cgroup{display:flex;align-items:center;gap:4px;justify-self:end}
+  .caxes{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0}
   .ccount{font-size:10.5px;color:var(--dim);white-space:nowrap}
+  /* a narrow chart drops the count and its buttons onto their own line rather
+     than squeezing the axis controls into a column */
+  @container (max-width: 560px){
+    .chead{grid-template-columns:auto minmax(0,1fr)}
+    .cgroup{grid-column:1 / -1}
+  }
   .cbody{flex:1;min-height:0;position:relative;overflow:hidden}
   .cbody canvas{display:block;width:100%;height:100%;cursor:crosshair}
   .ctip{position:absolute;pointer-events:none;background:var(--glass);border:1px solid var(--line2);
@@ -354,17 +368,129 @@
     .gutter.v{display:none}
     .rail{border-right:none;border-bottom:1px solid var(--line);max-height:50vh}
   }
+
+  /* ------------------------------------------------- icons and buttons */
+  .ico{flex:none;display:block}
+  .ibtn{display:inline-flex;align-items:center;gap:6px;padding:6px;border-radius:8px;
+        background:transparent;border:1px solid transparent;color:var(--ink2);cursor:pointer;
+        line-height:0}
+  .ibtn span{line-height:1.4;font-size:12.5px}
+  .ibtn:hover{background:var(--card);border-color:var(--line);color:var(--ink)}
+  .ibtn:disabled{opacity:.38;cursor:default;background:transparent;border-color:transparent}
+  .ibtn.on{background:var(--accent-dk);border-color:var(--accent);color:var(--accent)}
+  .ibtn.primary{background:var(--accent);border-color:var(--accent);color:#1a1205}
+  .ibtn.primary:hover{filter:brightness(1.08);background:var(--accent)}
+  .ibtn.danger{color:var(--bad)}
+  .ibtn:focus-visible,.mbtn:focus-visible,.mitem:focus-visible{outline:2px solid var(--accent);
+        outline-offset:1px}
+  .ibar{display:flex;align-items:center;gap:2px}
+  .ibar .div{width:1px;height:18px;background:var(--line);margin:0 5px}
+
+  /* ------------------------------------------------------- tooltips */
+  .tip{position:fixed;z-index:9000;max-width:280px;padding:6px 9px;border-radius:7px;
+       background:var(--card2);border:1px solid var(--line2);color:var(--ink);
+       font-size:12px;line-height:1.45;box-shadow:var(--shadow);pointer-events:none;
+       opacity:0;transform:translateY(-3px);transition:opacity .11s,transform .11s;
+       display:flex;gap:8px;align-items:baseline}
+  .tip.on{opacity:1;transform:none}
+  .tip kbd,.mitem kbd{font:11px/1 var(--mono);color:var(--dim);border:1px solid var(--line);
+       border-radius:4px;padding:2px 4px;white-space:nowrap}
+
+  /* ------------------------------------------------------- menu bar */
+  .mbtn{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;
+        background:transparent;border:1px solid transparent;color:var(--ink2);cursor:pointer;
+        font-size:13px}
+  .mbtn:hover{background:var(--card);color:var(--ink)}
+  .mbtn.on{background:var(--card2);border-color:var(--line);color:var(--ink)}
+  .menu{position:fixed;z-index:9100;min-width:216px;padding:5px;border-radius:11px;
+        background:var(--card);border:1px solid var(--line2);box-shadow:var(--shadow)}
+  .menu.scroll{overflow-y:auto}
+  .mitem{display:flex;align-items:center;gap:9px;width:100%;padding:6px 8px;border-radius:7px;
+         background:transparent;border:0;color:var(--ink);cursor:pointer;text-align:left;
+         font-size:13px}
+  .mitem:hover:not(:disabled){background:var(--hover)}
+  .mitem:disabled{opacity:.4;cursor:default}
+  .mitem .mlabel{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mmark{width:16px;flex:none;color:var(--accent);line-height:0;display:flex}
+  .mitem.radio-on .mlabel{color:var(--accent)}
+  .msep{height:1px;background:var(--line);margin:5px 4px}
+  .mhead{padding:6px 8px 3px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+         color:var(--dim)}
+
+  /* --------------------------------------------- free-form windows */
+  /* A dock in free mode is a desk: panels are positioned, stack, and can be
+     dragged and resized. Tiled modes keep using the flex/grid rules above. */
+  .dock.free,.viewdock.free{position:relative;display:block;overflow:hidden}
+  .dock.free>.panel,.viewdock.free>.chart{position:absolute;margin:0;
+        box-shadow:0 6px 22px #0000004d;border-radius:var(--r);overflow:hidden}
+  :root[data-theme=light] .dock.free>.panel,
+  :root[data-theme=light] .viewdock.free>.chart{box-shadow:0 6px 22px #0f172a26}
+  .dock.free>.panel.active,.viewdock.free>.chart.active{border-color:var(--line2)}
+  .dock.free>.panel>.phead,.viewdock.free>.chart>.chead{cursor:move;user-select:none}
+  .dock.free>.panel.rolled>.pbody,.viewdock.free>.chart.rolled>.cbody{display:none}
+  .dock.free>.panel.rolled,.viewdock.free>.chart.rolled{height:auto !important}
+  .rz{position:absolute;z-index:3}
+  .rz.e{top:0;right:0;width:7px;height:100%;cursor:ew-resize}
+  .rz.s{left:0;bottom:0;height:7px;width:100%;cursor:ns-resize}
+  .rz.se{right:0;bottom:0;width:15px;height:15px;cursor:nwse-resize}
+  .rz.w{top:0;left:0;width:7px;height:100%;cursor:ew-resize}
+  .rz.n{top:0;left:0;height:7px;width:100%;cursor:ns-resize}
+  .snapguide{position:absolute;z-index:2;border:1px dashed var(--accent);
+        background:var(--band);border-radius:var(--r);pointer-events:none}
+
+  /* ------------------------------------------------------- modelling */
+  .mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin:8px 0}
+  .stat{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:7px 9px}
+  .stat b{display:block;font-size:16px;font-weight:650;letter-spacing:-.2px}
+  .stat span{font-size:10.5px;color:var(--dim);text-transform:uppercase;letter-spacing:.07em}
+  .stat.good b{color:var(--good)} .stat.bad b{color:var(--bad)}
+  .mlog{font:11.5px/1.55 var(--mono);color:var(--ink2);background:var(--card2);
+        border:1px solid var(--line);border-radius:9px;padding:8px 10px;max-height:168px;
+        overflow:auto;white-space:pre-wrap}
+  .mcard{display:flex;align-items:center;gap:9px;padding:7px 9px;border:1px solid var(--line);
+         border-radius:9px;background:var(--card);margin-bottom:6px}
+  .mcard .nm{font-weight:600;font-size:12.5px}
+  .mcard .sub{font-size:11px;color:var(--dim)}
+  .mcard .sp{flex:1}
+  .hintdot{width:15px;height:15px;border-radius:50%;border:1px solid var(--line2);
+        background:transparent;color:var(--dim);font:10px/1 var(--sans);cursor:help;padding:0;
+        margin-left:4px;vertical-align:middle}
+  .hintdot::after{content:"?"}
+  .hintdot:hover{color:var(--accent);border-color:var(--accent)}
+  .step h2 [data-icon]{color:var(--accent);line-height:0;display:inline-flex;vertical-align:-3px}
+  .prow{display:flex;gap:6px;align-items:center;margin:4px 0}
+  .prow select,.prow input{flex:1;min-width:0}
+  .iseg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;
+        background:var(--card)}
+  .iseg .ibtn{border-radius:0;border:0;border-right:1px solid var(--line);padding:5px 7px}
+  .iseg .ibtn:last-child{border-right:0}
+  .iseg .ibtn.on{background:var(--accent-dk);color:var(--accent)}
+  .dockbar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
+        margin-right:2px}
+  .dockbar .sp{flex:1}
+  .dock.free.dragging,.viewdock.free.dragging{cursor:default}
+  .dock.free.dragging *,.viewdock.free.dragging *{user-select:none}
+  .pbtn.pico{padding:3px 5px;line-height:0;display:inline-flex;align-items:center}
+  .pbtn.ctype{padding:3px 5px;line-height:0;display:inline-flex;align-items:center;
+        color:var(--accent)}
+  .frow{display:flex;align-items:center;gap:10px;margin:9px 0}
+  .frow label{flex:0 0 96px;font-size:12px;color:var(--ink2)}
+  .frow select,.frow input{flex:1;min-width:0;padding:7px 9px;border-radius:8px;
+        background:var(--card2);border:1px solid var(--line);color:var(--ink)}
+  .frow .unit{font-size:11.5px;color:var(--dim)}
+  dialog.wide{max-width:min(760px,94vw)}
+  td.extrap{text-decoration:underline dotted var(--warm);text-underline-offset:3px}
 </style>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="mark">⬢</span><span id="brandName">Pareto Forge</span>
-    <span class="tag" id="brandTag">multi-objective molecular design, in the browser</span></div>
+  <div class="brand" data-tip="Edgeworth — multi-objective molecular design, in the browser"><span class="mark">⬢</span><span id="brandName">Edgeworth</span></div>
+  <nav class="mbar" id="mbar"></nav>
   <div class="spacer"></div>
   <span class="booting" id="booting">starting the chemistry engine…</span>
-  <button class="btn" id="btnSettings" title="Settings">Settings</button>
-  <button class="btn" id="btnAbout">About</button>
+  <div class="ibar" id="headTools"></div>
 </header>
+
 
 <div class="layout" id="layout">
   <aside class="rail">
@@ -372,24 +498,20 @@
 
       <!-- ------------------------------------------------ 1 query -->
       <section class="step">
-        <h2><i>1</i> Starting point <span class="right" id="queryKind"></span></h2>
-        <textarea id="query" spellcheck="false" placeholder="SMILES for the query or seed structures, one per line. A 3D molblock is taken as an experimental pose."></textarea>
-        <div class="btnrow">
-          <button class="btn" id="btnSketch">Draw</button>
-          <button class="btn" id="btnQueryExample">Example</button>
-          <button class="btn" id="btnQueryFile">Open file…</button>
-          <input type="file" id="queryFile" accept=".smi,.txt,.mol,.sdf,.csv" hidden>
-        </div>
+        <h2><span data-icon="flask"></span> Starting point
+          <span class="right" id="queryKind"></span>
+          <button class="hintdot" data-tip="Seeds are where the search starts. The first one is also the reference for Shape, Colour and Sim2D. A 3D molblock is taken as an experimental pose." aria-label="About the starting point"></button></h2>
+        <textarea id="query" spellcheck="false" placeholder="SMILES, one per line"></textarea>
+        <div class="btnrow" id="queryTools"></div>
+        <input type="file" id="queryFile" accept=".smi,.txt,.mol,.sdf,.csv" hidden>
         <div class="qcard" id="qcard" hidden></div>
-        <label class="row"><input type="checkbox" id="use3d"> Use the first structure as a 3D shape query</label>
-        <label class="row"><input type="checkbox" id="useNovelty" checked> Score novelty against these structures</label>
-        <p class="hint">Seeds are where the search starts; the first one is also the
-          reference for <code>Shape</code>, <code>Colour</code> and <code>Sim2D</code>.</p>
+        <label class="row" data-tip="Generate a conformer for the first seed and score every candidate on 3D shape and pharmacophore overlap against it"><input type="checkbox" id="use3d"> 3D shape query</label>
+        <label class="row" data-tip="Penalise candidates that are too close to the seeds, so the search explores"><input type="checkbox" id="useNovelty" checked> Score novelty</label>
       </section>
 
       <!-- --------------------------------------------- 2 search space -->
       <section class="step">
-        <h2><i>2</i> Search space</h2>
+        <h2><span data-icon="design"></span> Search space</h2>
         <div class="strat" id="strategies"></div>
         <div id="stratOpts"></div>
         <details id="poolBox">
@@ -397,72 +519,63 @@
           <div class="body">
             <div class="chips" id="poolChips"></div>
             <p class="hint" id="poolNote"></p>
-            <textarea id="capsText" spellcheck="false" placeholder="Caps, one per line, each with one attachment point: [*:1]C(=O)N"></textarea>
+            <textarea id="capsText" spellcheck="false" placeholder="Caps, one attachment point each: [*:1]C(=O)N"></textarea>
             <textarea id="linkersText" spellcheck="false" placeholder="Linkers, two attachment points: [*:1]c1ccc([*:2])cc1"></textarea>
-            <div class="btnrow">
-              <button class="btn" id="btnHarvest">Harvest from the library</button>
-              <button class="btn" id="btnPoolReset">Built-in set</button>
-            </div>
+            <div class="btnrow" id="poolTools"></div>
           </div>
         </details>
       </section>
 
       <!-- ----------------------------------------------- 3 objectives -->
       <section class="step">
-        <h2><i>3</i> Objective profile <span class="right" id="profileCount"></span></h2>
+        <h2><span data-icon="profile"></span> Objective profile
+          <span class="right" id="profileCount"></span>
+          <button class="hintdot" data-tip="Drag the handles on a curve to move its limits, or type the numbers. The four are: fails, ideal from, ideal to, fails." aria-label="About profiles"></button></h2>
         <div class="modes" id="modes"></div>
         <div id="modeNote" class="hint"></div>
         <div id="expressionBox" hidden>
-          <input type="text" id="expression" spellcheck="false" value="qed*3 - 0.4*sync + 0.5*shape">
-          <p class="hint">Arithmetic over property keys, with
-            <code>min max abs exp log sqrt clamp</code>. Higher is better.</p>
+          <input type="text" id="expression" spellcheck="false" value="qed*3 - 0.4*sync + 0.5*shape"
+            data-tip="Arithmetic over property keys, with min max abs exp log sqrt clamp. Higher is better.">
         </div>
-        <div style="display:flex;gap:6px;margin:4px 0">
-          <select id="patterns" title="Saved profiles"></select>
-          <button class="btn" id="btnPatternNew" title="Save the profile as it stands">Save</button>
-          <button class="btn" id="btnPatternDelete" title="Delete the saved profile">✕</button>
+        <div class="prow">
+          <select id="patterns" data-tip="Saved profiles"></select>
+          <span class="ibar" id="patternTools"></span>
         </div>
         <div class="chips" id="presets"></div>
         <div class="curves" id="curves"></div>
-        <p class="hint">Drag the handles on a curve to move its limits, or type the
-          numbers. The four are: fails, ideal from, ideal to, fails.</p>
-        <div class="btnrow">
-          <button class="btn" id="btnAddProp">Add a property…</button>
-          <button class="btn" id="btnProfileSave">Export</button>
-          <button class="btn" id="btnProfileLoad">Import</button>
-          <input type="file" id="profileFile" accept=".json" hidden>
-        </div>
+        <div class="btnrow" id="profileTools"></div>
+        <input type="file" id="profileFile" accept=".json" hidden>
       </section>
 
-      <!-- ---------------------------------------------- 4 run settings -->
+      <!-- ------------------------------------------------- 4 models -->
       <section class="step">
-        <h2><i>4</i> Run <span class="right"><button class="linklike" id="btnRunSettings">settings</button></span></h2>
-        <div class="btnrow">
-          <button class="btn primary" id="btnRun" disabled>Design</button>
-          <button class="btn danger" id="btnStop" hidden>Stop</button>
-          <button class="btn" id="btnClear">Clear hits</button>
-        </div>
+        <h2><span data-icon="model"></span> Models
+          <span class="right" id="modelCount"></span>
+          <button class="hintdot" data-tip="Train a model on your own measured data, then score every candidate with it. Predictions join the property list as m:name and can be given a desirability curve like anything else." aria-label="About models"></button></h2>
+        <div id="modelList"></div>
+        <div class="btnrow" id="modelTools"></div>
+      </section>
+
+      <!-- ---------------------------------------------- 5 run -->
+      <section class="step">
+        <h2><span data-icon="design"></span> Run
+          <span class="right"><button class="linklike" id="btnRunSettings">settings</button></span></h2>
+        <div class="btnrow" id="runTools"></div>
         <div class="bar"><i id="bar"></i></div>
         <div class="runline" id="runline">idle</div>
       </section>
 
-      <!-- ------------------------------------------------- 5 docking -->
+      <!-- ------------------------------------------------- 6 docking -->
       <section class="step">
-        <h2><i>5</i> Docking <span class="right">optional</span></h2>
-        <div style="display:flex;gap:8px">
+        <h2><span data-icon="target"></span> Docking
+          <button class="hintdot" data-tip="Optional. Docking scores the hits you choose, not every candidate — it is far too slow for that." aria-label="About docking"></button></h2>
+        <div class="prow">
           <input type="text" id="pdbCode" placeholder="PDB code, e.g. 1OIT" maxlength="8">
-          <button class="btn" id="btnReceptor">Prepare</button>
+          <span class="ibar" id="receptorTools"></span>
         </div>
-        <div class="btnrow">
-          <button class="btn" id="btnReceptorFile">Open a PDB file…</button>
-          <input type="file" id="receptorFile" accept=".pdb,.ent,.pdbqt" hidden>
-        </div>
-        <div id="receptorInfo" class="hint">No receptor. Docking scores the hits you
-          choose, not every candidate — it is far too slow for that.</div>
-        <div class="btnrow">
-          <button class="btn" id="btnDockTop" disabled>Dock the top hits</button>
-          <button class="btn" id="btnDockStop" hidden>Stop docking</button>
-        </div>
+        <input type="file" id="receptorFile" accept=".pdb,.ent,.pdbqt" hidden>
+        <div id="receptorInfo" class="hint">No receptor.</div>
+        <div class="btnrow" id="dockTools"></div>
         <div id="dockLine" class="runline" hidden></div>
       </section>
 
@@ -475,22 +588,7 @@
 
     <!-- views: charts, all sharing one selection -->
     <section class="viewwrap">
-      <div class="dockbar">
-        <span class="lbl">Views</span>
-        <button class="btn" id="btnChartScatter">+ Scatter</button>
-        <button class="btn" id="btnChartHist">+ Histogram</button>
-        <button class="btn" id="btnChartBox">+ Box</button>
-        <button class="btn" id="btnChartProfile">+ Profile</button>
-        <span class="seg" id="chartLayoutSeg">
-          <button data-layout="grid" title="Arrange the charts in a grid">grid</button>
-          <button data-layout="rows" title="One chart per row">rows</button>
-          <button data-layout="cols" title="One chart per column">columns</button>
-        </span>
-        <span class="sp"></span>
-        <span class="selinfo" id="selInfo"></span>
-        <button class="btn" id="btnSelClear" hidden>Clear selection</button>
-        <button class="btn" id="btnSelOnly" hidden>Keep only these</button>
-      </div>
+      <div class="dockbar" id="viewbar"></div>
       <div class="viewdock grid" id="viewdock"></div>
     </section>
 
@@ -498,20 +596,7 @@
 
     <!-- structures: shape overlays and docked poses -->
     <section class="dockwrap" id="dockwrap">
-      <div class="dockbar">
-        <span class="lbl">Structures</span>
-        <button class="btn" id="btnPanelOverlay" title="A panel for structures posed against the 3D query">+ Shape overlay</button>
-        <button class="btn" id="btnPanelPoses" title="A panel for docked poses, in the receptor frame">+ Docked poses</button>
-        <span class="seg" id="layoutSeg">
-          <button data-layout="grid" title="Arrange the panels in a grid">grid</button>
-          <button data-layout="rows" title="One panel per row">rows</button>
-          <button data-layout="cols" title="One panel per column">columns</button>
-          <button data-layout="tabs" title="One panel at a time">one</button>
-        </span>
-        <span class="sp"></span>
-        <span class="lbl" id="dockCount"></span>
-        <button class="btn" id="btnPanelClose" hidden>Close all</button>
-      </div>
+      <div class="dockbar" id="structbar"></div>
       <div class="pstrip" id="pstrip" hidden></div>
       <div class="dock grid" id="dock"></div>
       <p class="dockempty" id="dockEmpty">Open a <b>shape overlay</b> or <b>docked poses</b>
@@ -521,17 +606,7 @@
     <div class="gutter h" id="gutterD"></div>
 
     <section class="tablewrap" id="tablewrap">
-      <div class="tablebar">
-        <span class="lbl">Hits</span>
-        <span class="seg" id="tableModeSeg">
-          <button data-mode="table" class="on">table</button>
-          <button data-mode="series">series</button>
-        </span>
-        <span class="sp"></span>
-        <span class="lbl" id="tableCount"></span>
-        <button class="btn" id="btnExportCsv">CSV</button>
-        <button class="btn" id="btnExportSdf">SDF</button>
-      </div>
+      <div class="tablebar" id="tablebar"></div>
       <div class="tablescroll" id="tablescroll">
         <div class="empty" id="emptyNote">Nothing yet.<br>
           Give it a starting point, pick a search space and a profile, then press Design.</div>
@@ -555,6 +630,9 @@
   <div class="btnrow"><button class="btn" id="btnPropClose">Done</button></div>
 </dialog>
 <dialog id="dlgHit"></dialog>
+<dialog id="dlgExport"></dialog>
+<dialog id="dlgModel" class="wide"></dialog>
+<dialog id="dlgModelReport" class="wide"></dialog>
 <dialog id="dlgSettings">
   <h3>Settings</h3>
   <div id="settingsBody"></div>
@@ -574,6 +652,13 @@
 <script src="js/objectives.js"></script>
 <script src="js/build.js"></script>
 <script src="js/generate.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/chrome.js"></script>
+<script src="js/windows.js"></script>
+<script src="js/qsar.js"></script>
+<script src="js/train.js"></script>
+<script src="js/models.js"></script>
+<script src="js/session.js"></script>
 <script src="js/viewers.js"></script>
 <script src="js/charts.js"></script>
 <script src="js/app.js"></script>

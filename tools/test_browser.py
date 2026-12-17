@@ -70,10 +70,10 @@ def main():
         # pick the de novo strategy, then ask for a small, quick run
         page.click('.scard[data-id=denovo]')
         page.evaluate("""() => {
-            const saved = JSON.parse(localStorage.getItem('pareto-forge') || '{}');
+            const saved = JSON.parse(localStorage.getItem('edgeworth') || '{}');
             saved.settings = Object.assign(saved.settings || {},
                 { population: 30, generations: 4, shapeTop: 0, seed: 42 });
-            localStorage.setItem('pareto-forge', JSON.stringify(saved));
+            localStorage.setItem('edgeworth', JSON.stringify(saved));
         }""")
         page.reload()
         page.wait_for_function("document.querySelector('#btnRun') && !document.querySelector('#btnRun').disabled",
@@ -376,6 +376,155 @@ def main():
         check('the header is down to the title and two buttons',
               header['pills'] == 0 and header['selects'] == 0
               and 'RDKit' not in header['text'], header)
+
+
+        print('\nthe menu bar and tooltips')
+        menus = page.eval_on_selector_all('#mbar .mbtn', 'e => e.map((b) => b.textContent.trim())')
+        check('the menu bar carries the work, not File and Edit',
+              menus == ['Bench', 'Design', 'Models', 'Views'], menus)
+        page.click('#mbar .mbtn:nth-child(4)')
+        page.wait_for_timeout(300)
+        items = page.eval_on_selector_all('.menu .mitem', 'e => e.map((b) => b.textContent)')
+        check('a menu opens with its commands', len(items) > 10, len(items))
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(200)
+        check('escape closes it', page.eval_on_selector_all('.menu', 'e => e.length') == 0)
+        page.hover('#btnChartScatter')
+        page.wait_for_timeout(700)
+        tip = page.eval_on_selector('.tip', 'e => e.textContent') if page.query_selector('.tip') else ''
+        check('an icon button explains itself on hover', 'scatter' in tip.lower(), tip)
+        icons = page.evaluate("() => document.querySelectorAll('svg.ico').length")
+        check('the interface is drawn with icons rather than words', icons > 30, icons)
+
+        print('\nfree-form windows')
+        page.click('#chartLayoutSeg [data-layout=free]')
+        page.wait_for_timeout(600)
+        pos = page.eval_on_selector('.chart', 'e => getComputedStyle(e).position')
+        check('charts become windows on a desk', pos == 'absolute', pos)
+        head = page.eval_on_selector('.chart .chead', 'e => { const r = e.getBoundingClientRect();'
+                                     ' return {x: r.x, y: r.y, w: r.width}; }')
+        before = page.eval_on_selector('.chart', 'e => e.getBoundingClientRect().x')
+        page.mouse.move(head['x'] + head['w'] * 0.5, head['y'] + 8)
+        page.mouse.down()
+        page.mouse.move(head['x'] + head['w'] * 0.5 + 140, head['y'] + 60, steps=10)
+        page.mouse.up()
+        page.wait_for_timeout(400)
+        after = page.eval_on_selector('.chart', 'e => e.getBoundingClientRect().x')
+        check('a window can be dragged by its title', abs(after - before) > 40,
+              f'{before:.0f} -> {after:.0f}')
+        page.click('#btnTidyCharts')
+        page.wait_for_timeout(500)
+        tidy = page.evaluate("() => Object.values(Windows.save(document.querySelector('#viewdock')))"
+                             ".map((g) => [Math.round(g.x * 100), Math.round(g.y * 100)])")
+        check('tidy lays them out on a grid', len({tuple(t) for t in tidy}) == len(tidy), tidy)
+        page.evaluate("() => { const el = document.querySelector('.chart');"
+                      " el.querySelector('.chead').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); }")
+        page.wait_for_timeout(400)
+        full = page.evaluate("() => { const g = Object.values(Windows.save(document.querySelector('#viewdock')))"
+                             ".find((x) => x.full); return !!g; }")
+        check('double-clicking the title fills the desk', full)
+        page.click('#chartLayoutSeg [data-layout=grid]')
+        page.wait_for_timeout(400)
+
+        print('\nbuilding a model')
+        # the endpoint is cLogP, which the descriptor block contains: a sound
+        # pipeline has to recover it, and a scrambled one must not
+        page.evaluate("""async () => {
+            const text = await (await fetch('data/nci_diverse_300.smi')).text();
+            const rows = [];
+            for (const line of text.split('\\n')) {
+              const smi = line.trim().split(/\\s+/)[0];
+              if (!smi) continue;
+              let mol = null;
+              try {
+                mol = S.rdkit.get_mol(smi);
+                if (!mol || !mol.is_valid()) continue;
+                const d = JSON.parse(mol.get_descriptors());
+                rows.push(`"${mol.get_smiles()}",${d.CrippenClogP.toFixed(3)}`);
+              } catch (err) { /* skip */ } finally { if (mol) mol.delete(); }
+            }
+            window.__table = Models.parseTable(['SMILES,logP'].concat(rows).join('\\n'), 'test.csv');
+        }""")
+        parsed = page.evaluate("() => [window.__table.columns, window.__table.rows.length]")
+        check('a CSV of structures and an endpoint is read',
+              parsed[0] == ['SMILES', 'logP'] and parsed[1] > 200, parsed)
+        rep = page.evaluate("""() => new Promise((resolve) => {
+            const job = {name: 'logP', endpoint: 'logP', task: 'regression', algo: 'forest',
+              split: 'random', testFraction: 0.25, folds: 3, nTrees: 80, yRandom: 3,
+              seed: 42, duplicateTolerance: 1, useDescriptors: true, useFingerprint: true,
+              rows: window.__table.rows.map((r) => ({smiles: r.SMILES, y: r.logP}))};
+            const prev = S.worker.onmessage;
+            S.worker.onmessage = (ev) => {
+              prev(ev);
+              if (ev.data.type === 'trained') resolve(ev.data.report);
+              if (ev.data.type === 'error') resolve({error: ev.data.error});
+            };
+            S.worker.postMessage({cmd: 'train', job});
+        })""")
+        check('training finishes and reports', 'error' not in rep, rep.get('error', ''))
+        check('the held-out set is predicted', rep['external']['q2'] > 0.5,
+              f"Q2ext {rep['external']['q2']:.2f}")
+        check('the scrambled response does not predict', rep['scramble']['mean'] < 0.25,
+              f"{rep['scramble']['mean']:.2f}")
+        page.wait_for_timeout(1200)
+        check('the model joins the rail', page.eval_on_selector_all('#modelList .mcard', 'e => e.length') == 1)
+        check('its predictions become a property',
+              page.evaluate("() => S.profile.some((p) => p.key === 'm:logP')"))
+        page.evaluate("() => { const d = document.querySelector('#dlgModelReport');"
+                      " if (d.open) d.close(); }")
+        page.click('#btnChartModel')
+        page.wait_for_timeout(900)
+        check('the fit can be plotted',
+              page.evaluate("() => Charts.list().some((c) => c.type === 'model')"))
+        page.evaluate("""() => { const c = Charts.list().find((x) => x.type === 'model');
+            c.fitView = 'williams'; Charts.redrawAll(); }""")
+        page.wait_for_timeout(500)
+        check('so can the applicability domain',
+              page.evaluate("() => !!document.querySelector('.chart canvas').width"))
+
+        print('\nscoring the hits with it')
+        scored = page.evaluate("""() => new Promise((resolve) => {
+            const prev = S.worker.onmessage;
+            S.worker.onmessage = (ev) => {
+              prev(ev);
+              if (ev.data.type === 'predicted') resolve(ev.data.results.length);
+            };
+            S.worker.postMessage({cmd: 'predict',
+              candidates: S.results.slice(0, 40).map((c) => ({smiles: c.smiles}))});
+        })""")
+        page.wait_for_timeout(1500)
+        have = page.evaluate("() => S.results.filter((c) => Number.isFinite(c.props['m:logP'])).length")
+        check('every hit picks up the predicted column', scored == 40 and have >= 40,
+              f'{scored} asked, {have} have it')
+
+        print('\nsaving and reopening the bench')
+        trip = page.evaluate("""() => {
+            const text = JSON.stringify(Session.snapshot({}));
+            const before = {hits: S.results.length, charts: Charts.list().length,
+              models: Models.list().length, profile: S.profile.length};
+            S.results = [];
+            benchApply(JSON.parse(text));
+            return {before, after: {hits: S.results.length, charts: Charts.list().length,
+              models: Models.list().length, profile: S.profile.length}, bytes: text.length};
+        }""")
+        check('a bench carries the hits, charts, models and profile',
+              trip['before'] == trip['after'], trip)
+        check('and the 3D that was computed for them',
+              page.evaluate("() => S.results.some((c) => !!c.molblock)"))
+
+        print('\nexport')
+        for fmt, needle in (('csv', ','), ('tsv', '\t')):
+            text = page.evaluate("""(fmt) => {
+                let captured = null;
+                const real = window.download;
+                window.download = (body) => { captured = body; };
+                exportRows(fmt);
+                window.download = real;
+                return captured;
+            }""", fmt)
+            head = (text or '').split('\n')[0]
+            check(f'{fmt.upper()} carries every computed column',
+                  needle in head and 'm:logP' in head, head[:80])
 
         page.screenshot(path='/tmp/pf_ui.png', full_page=False)
         real = [e for e in errors if not any(k in e for k in IGNORE)]

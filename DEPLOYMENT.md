@@ -41,7 +41,7 @@ them:
 
 Push to `main` and enable Pages on the repository (Settings → Pages → deploy
 from branch `main`, folder `/`). That is how
-https://nathbroon.github.io/pareto-forge/ is published.
+https://nathbroon.github.io/edgeworth/ is published.
 
 Docking needs `SharedArrayBuffer`, which needs cross-origin isolation, which
 needs COOP and COEP response headers that Pages cannot send. `coi-serviceworker.js`

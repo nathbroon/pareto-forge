@@ -1,9 +1,14 @@
-# Pareto Forge
+# Edgeworth
 
 Multi-objective molecular design that runs entirely in a browser tab. Give it a
 starting point, say what "better" means, choose how new structures are made,
 and it searches — de novo, fragment-based, enumerated or transform-driven — and
 hands back a ranked set with the trade-offs drawn out.
+
+Named for Francis Ysidro Edgeworth, who drew the trade-off frontier between
+competing objectives in 1881, two decades before Pareto put his name to it — and
+because the work here is weighing the worth of a compound at the edge of what is
+achievable.
 
 Nothing leaves the machine. RDKit, OpenChemLib, AutoDock Vina and Open Babel are
 all compiled to WebAssembly and served from the page itself, so the structures
@@ -12,9 +17,15 @@ PDB code, which you can avoid by opening a local file instead.
 
 Run it locally with `python tools/serve.py` — see **Running it** below. When the
 repository is public, GitHub Pages serves it at
-https://nathbroon.github.io/pareto-forge/.
+https://nathbroon.github.io/edgeworth/.
 
-![the interface](docs/screenshot.png)
+![the interface](docs/interface.png)
+
+The charts, the structure panels and the table share one selection; a model
+trained on the page is just another column. Both decks also take a free layout,
+where every panel is a window to drag, resize and stack:
+
+![free windows](docs/free-windows.png)
 
 A pose panel and an overlay panel side by side — the same molecule docked into
 2VCI on the left, overlaid on the 3D query on the right:
@@ -94,6 +105,57 @@ Three objectives are costly, so they are tiered:
   dishonest about what a browser can do.
 * **Novelty**, as one minus the highest Morgan similarity to the starting set.
 
+**Models — predicting your own endpoints**
+
+The properties above are calculated. The interesting objectives usually are not,
+so models can be built here, from your own measured data, and used as objectives
+like anything else. Give it a CSV, TSV or SD file with structures and one
+endpoint, say which column is which, and it trains in the same worker that does
+the design.
+
+The sequence is the one Tropsha and colleagues have argued for since the early
+2000s, and none of it is optional:
+
+1. **Curation first.** Structures are parsed, reduced to their largest fragment
+   so a salt does not masquerade as a different molecule, and canonicalised.
+   Repeat measurements of the same structure are averaged; ones that disagree by
+   more than a tolerance you set are dropped, because averaging a contradiction
+   invents a number nobody measured.
+2. **A test set is held out and never looked at again** — at random, by
+   Kennard–Stone so the training set spans the space, or by whole Butina
+   clusters, which is the hardest and most realistic split.
+3. **k-fold cross-validation inside the training set**, which sets expectations.
+   A forest also reports its out-of-bag estimate, which comes free with bagging.
+4. **One model is fitted** — random forest by default, with ridge regression and
+   similarity-weighted k nearest neighbours as the baselines worth beating. If a
+   forest over a fingerprint cannot beat 5-NN over the same fingerprint, the data
+   has nothing in it but similarity, and that is worth knowing early.
+5. **The held-out set is predicted**, and judged against the Golbraikh–Tropsha
+   criteria: Q² > 0.5, R² > 0.6, a regression through the origin with slope
+   between 0.85 and 1.15, (R² − R²₀)/R² < 0.1, |R²₀ − R′²₀| < 0.3, and CCC ≥ 0.85.
+   Each is reported separately, so a failure says which assumption broke.
+6. **The response is scrambled** and the model refitted several times. A
+   scrambled model that still predicts has learnt the noise, and the report says
+   so in the same units as the real one.
+7. **The applicability domain is stated two ways**: leverage in the descriptor
+   space against the usual h* = 3(p+1)/n warning limit, drawn as a Williams plot,
+   and similarity to the nearest training molecule against a cutoff taken from
+   the training set's own nearest-neighbour distribution. A prediction outside
+   the domain is still given — refusing to answer helps nobody — but it is marked
+   in the table and named in the row's notes as an extrapolation.
+
+Classification works the same way, either from a column of labels or from a
+threshold on a continuous endpoint, and is reported with AUC, Matthews'
+correlation, balanced accuracy, sensitivity and specificity rather than bare
+accuracy, which means nothing on the lopsided sets bioactivity data gives.
+
+Predictions arrive as a property called `m:name`, so they can be plotted,
+sorted, given a desirability curve and put in a profile beside MW and cLogP — the
+point of building the model in the first place. The forest also reports what it
+leaned on, which is the closest thing to a mechanistic reading the method
+affords. A model can be saved to a file and reopened later, and travels inside a
+bench file with everything else.
+
 **Looking at the answer.** The page is three decks: views on top, structures in
 the middle, hits below, each resizable by the handle between them.
 
@@ -124,6 +186,14 @@ per column or one at a time, dragged into a different order, and undocked into a
 window of their own for a second screen — closing that window puts the panel
 back where it was, with its contents.
 
+Both decks also have a **free layout**, which turns the deck into a small desk:
+every panel becomes a window that drags by its title bar, resizes from any edge,
+raises when you click it, rolls up to its title, or fills the desk on a
+double-click. Windows snap to the desk edges and to each other, hold Alt to
+place one off the grid, and *Tidy* (⌘J) lays them back out evenly. Where a
+window sits is remembered as a fraction of the desk, so a layout made on a wide
+screen still makes sense on a laptop and survives being saved in a bench.
+
 There are two kinds, and they are deliberately not interchangeable:
 
 * an **overlay panel** holds the 3D query and any structures posed against it by
@@ -148,6 +218,12 @@ toggle, and an `add` menu for the obvious things — the query, the selected hit
 the best five, every pose docked so far. An empty panel says what it is waiting
 for rather than showing nothing.
 
+**The interface.** Commands live in a menu bar named for the work rather than
+for the filesystem — Bench, Design, Models, Views — and everything else is an
+icon that explains itself on hover. Chart kinds, panel kinds, layouts and the
+drawing styles are all pictures, so the bars stay narrow and the screen belongs
+to the data. Nothing that could be a tooltip is printed on the page.
+
 **Settings.** The knobs — random seed, conformers per candidate, how much of each
 batch gets the 3D tier, candidate caps, and the appearance — live behind the
 Settings button, so the page itself stays about the design. Light and dark,
@@ -156,6 +232,26 @@ machine's own clock and re-checks itself every few minutes, so a session that
 runs into the evening turns over on its own. Everything — plots, desirability
 curves, structure depictions, the 3D backgrounds and the native controls — reads
 its colours from one set of variables, so both themes stay consistent.
+
+## Keeping the work
+
+**A bench** is everything the page is holding: the seeds, the search space and
+its settings, the profile, every hit with its properties, the 3D conformers and
+docked poses that were computed for them, the models, and the charts and panels
+with their geometry. *Bench → Save* (⌘S) writes it to a file; where the browser
+supports it the file handle is kept, so saving again overwrites the same file the
+way a desktop application would, and *Open* (⌘O) brings it all back. The page
+also autosaves to IndexedDB after every run — localStorage is nowhere near big
+enough for thousands of hits with conformers — so *Restore the last autosave*
+recovers a session a closed tab would otherwise have cost.
+
+**Export** gives CSV, TSV or SDF, for every hit, the ones on screen, or the
+selection. All three carry every column the run computed — properties, score,
+Pareto front, model predictions, docking score and ligand efficiency, and the
+parent and operator that made each molecule. The SDF carries geometry as well:
+the docked pose where there is one, otherwise the overlay conformer, with a
+`geometry` tag saying which, so a file of hits can go straight into whatever
+comes next without redoing the 3D.
 
 ## Running it
 
@@ -206,6 +302,13 @@ the 3D tier rather than scoring them zero.
   400 molecules) and should be read as a nudge, not a synthesis route.
 * **Docking scores are Vina's**, with the usual caveats, from a rigid receptor
   prepared automatically. Treat them as a sort key, not a prediction.
+* **A model built here is as good as the data put into it**, and the report says
+  so in numbers: the external Q² or AUC, the scrambled equivalent, and how much
+  of the test set fell inside the applicability domain. The forest is a plain
+  CART ensemble with histogram splits — no boosting, no hyper-parameter search —
+  because a model you can explain and retrain in ten seconds is worth more here
+  than a tuned one you cannot. Predictions outside the domain are marked as
+  extrapolations wherever they appear.
 
 `VALIDATION.md` has the detail, and `tools/validate_vs_rdkit.py` re-runs the
 comparison on every push.
@@ -218,8 +321,16 @@ js/chem.js          properties, QED, complexity, pharmacophore typing
 js/objectives.js    desirability, probability, Pareto sorting, expressions
 js/build.js         cutting, joining and the construction operators
 js/generate.js      the seven search strategies, as generators
-js/worker.js        the design worker: scoring tiers and the run loop
+js/worker.js        the design worker: scoring tiers, the run loop, training
+js/qsar.js          forests, ridge, neighbours, validation statistics, domains
+js/train.js         curation, splitting, cross-validation, scrambling, reports
+js/models.js        the model builder, the registry and the report
 js/viewers.js       the structure dock: panels, layouts, undocking
+js/windows.js       the free-form window layer
+js/charts.js        the charts and the selection they share
+js/ui.js            icons, tooltips, menus
+js/chrome.js        the menu bar and the tool rows
+js/session.js       saving and reopening a bench
 js/popup.js         the undocked panel window
 js/shape.js         Gaussian shape and pharmacophore overlay
 js/dock.js, prep.js AutoDock Vina and Open Babel, from Dock Lens

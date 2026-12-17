@@ -1,4 +1,4 @@
-"""Run Pareto Forge on this machine, with nothing published anywhere.
+"""Run Edgeworth on this machine, with nothing published anywhere.
 
     python tools/serve.py
 
@@ -81,7 +81,7 @@ def main():
         return 1
 
     url = f'http://{"localhost" if args.host == "127.0.0.1" else args.host}:{port}/'
-    print(f'Pareto Forge is running at {url}')
+    print(f'Edgeworth is running at {url}')
     print(f'  serving {ROOT}')
     print('  cross-origin isolated, so docking works without the service worker')
     if args.host != '127.0.0.1':

@@ -73,6 +73,40 @@ range, hard filters reject, the expression parser agrees with the same
 arithmetic evaluated directly (including unary minus), and non-dominated sorting
 puts the right points on the front of a hand-made set.
 
+## Models built on the page
+
+A modelling pipeline can be wrong in ways that look like success, so the tests
+in `tools/engine_test.js` are built around a case with a known answer: 300
+diverse molecules whose endpoint is cLogP, which the descriptor block already
+contains. A sound pipeline has to recover it; a broken one cannot.
+
+| Check | What it establishes |
+| --- | --- |
+| external Q² > 0.6 on a held-out quarter | the fit transfers to molecules it never saw |
+| cross-validated Q² within 0.35 of it | the internal estimate is not flattering itself |
+| out-of-bag Q² is finite | bagging's free validation is wired up |
+| scrambled Q² < 0.2 over three permutations | the correlation is in the data, not the method |
+| train and test partition exactly | nothing from the test set reaches the fit |
+| h\* and a similarity cutoff are both stated | the domain is defined before it is used |
+| leverage is finite for every test molecule | the inverse covariance is conditioned |
+| a platinum complex is flagged as an extrapolation | the domain actually excludes something |
+| a classifier at the median reaches AUC > 0.75 | the classification path works end to end |
+| ridge and k-NN both train and predict | the baselines are real, not stubs |
+
+The statistics themselves are checked against values worked out by hand: a
+perfect fit scores Q² = 1, k = 1 and passes all six Golbraikh–Tropsha criteria;
+predicting the training mean scores exactly zero; AUC is 1 for a perfect ranking
+and 0 for a reversed one.
+
+In the browser, `tools/test_browser.py` trains a model on that same endpoint
+through the real interface, checks the report, plots the fit and the Williams
+plot, scores the hits already on screen with it, and confirms the predicted
+column survives a bench round trip.
+
+What this does **not** establish is that any model you build will be any good.
+It establishes that the arithmetic is right, the test set is genuinely held out,
+and the warnings fire.
+
 ## The page itself
 
 `tools/test_browser.py` drives the real page in headless Chromium: the engine
@@ -90,3 +124,7 @@ a scaffold, and the trade-off plot has ink on it. Console errors fail the test.
   enough to settle a pose.
 * **The shape overlay** is carried over from Shape & Profile, where it is checked
   against RDKit's own `rdShapeAlign` — that comparison lives in that repository.
+* **The forest implementation** is not compared against scikit-learn's. The
+  recovery tests above show it fits and generalises on a case with a known
+  answer; they do not show it matches another library's trees tree for tree, and
+  with bootstrapping and random feature subsets it would not.

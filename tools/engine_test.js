@@ -30,6 +30,8 @@ const initRDKitModule = require(path.join(root, 'vendor/RDKit_minimal.js'));
   load('js/build.js');
   load('js/generate.js');
   load('js/shape.js');
+  load('js/qsar.js');
+  load('js/train.js');
 
   const RDKit = await initRDKitModule();
   console.log(`RDKit ${RDKit.version()}`);
@@ -174,6 +176,123 @@ const initRDKitModule = require(path.join(root, 'vendor/RDKit_minimal.js'));
     `${dnBest.score.toFixed(3)} vs ${seedBest.score.toFixed(3)}`);
   check('every de novo hit is a real molecule', dn.every((c) => builder.canon(c.smiles) === c.smiles));
   check('de novo hits are unique', new Set(dn.map((c) => c.smiles)).size === dn.length);
+
+
+  /* ------------------------------------------------- modelling ------- */
+
+  console.log('\nmodelling');
+  {
+    /* A model is built on real molecules with a known answer: cLogP from
+       RDKit, which the descriptor block contains, so a sound pipeline must
+       recover it and a scrambled one must not. */
+    const lines = fs.readFileSync(path.join(root, 'data/nci_diverse_300.smi'), 'utf8')
+      .split('\n').map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+    const env = {
+      featurise: (smiles, strip) => {
+        let text = strip && smiles.includes('.')
+          ? smiles.split('.').sort((a, b) => b.length - a.length)[0]
+          : smiles;
+        let mol = null;
+        try {
+          mol = RDKit.get_mol(text);
+          if (!mol || !mol.is_valid()) return null;
+          return {
+            smiles: mol.get_smiles(),
+            props: Chem.cheapProperties(mol, ctx),
+            fp: mol.get_morgan_fp_as_uint8array(JSON.stringify({ radius: 2, nBits: 2048 })),
+            stripped: text !== smiles,
+          };
+        } catch (err) {
+          return null;
+        } finally {
+          if (mol) mol.delete();
+        }
+      },
+      progress: () => {},
+    };
+    const rows = [];
+    for (const smi of lines) {
+      const f = env.featurise(smi, true);
+      if (f) rows.push({ smiles: f.smiles, y: f.props.clogp });
+    }
+    check('the training table parses', rows.length > 250, String(rows.length));
+
+    const out = Train.run({
+      name: 'clogp', endpoint: 'clogp', task: 'regression', algo: 'forest',
+      split: 'random', testFraction: 0.25, folds: 3, nTrees: 80, yRandom: 3,
+      seed: 42, rows,
+    }, env);
+    const rep = out.report;
+    check('a forest recovers a property it can see', rep.external.q2 > 0.6,
+      `Q2ext ${rep.external.q2.toFixed(3)}`);
+    check('cross-validation agrees with the held-out set',
+      Math.abs(rep.cv.q2 - rep.external.q2) < 0.35,
+      `${rep.cv.q2.toFixed(2)} vs ${rep.external.q2.toFixed(2)}`);
+    check('out-of-bag estimate is computed', Number.isFinite(rep.oob.q2), String(rep.oob.q2));
+    check('scrambling the response destroys the model', rep.scramble.mean < 0.2,
+      `scrambled Q2 ${rep.scramble.mean.toFixed(2)}`);
+    check('the test set is split off and kept out',
+      rep.nTrain + rep.nTest === rep.n && rep.nTest > 40, `${rep.nTrain}/${rep.nTest}`);
+    check('an applicability domain is stated',
+      rep.domain.hStar > 0 && rep.domain.similarityCutoff > 0,
+      `h* ${rep.domain.hStar.toFixed(3)}, sim ${rep.domain.similarityCutoff.toFixed(2)}`);
+    check('leverage is finite for the test set',
+      rep.points.test.every((q) => Number.isFinite(q.h)));
+    check('the model reports what it leans on',
+      rep.importance.length > 0 && rep.importance[0].value > 0, JSON.stringify(rep.importance[0]));
+
+    /* the same molecule, predicted through the saved model rather than the
+       table it was trained on */
+    const model = Object.assign({}, out.model, { on: true });
+    Train.hydrate([model]);
+    const probe = env.featurise(rows[0].smiles, false);
+    const pred = Train.predictAll([model], probe.props, probe.fp);
+    check('a trained model predicts a fresh molecule',
+      Number.isFinite(pred.props['m:clogp']), JSON.stringify(pred.props));
+    check('a prediction is close to the truth',
+      Math.abs(pred.props['m:clogp'] - rows[0].y) < 2.5,
+      `${pred.props['m:clogp'].toFixed(2)} vs ${rows[0].y.toFixed(2)}`);
+    const far = Train.predictAll([model], env.featurise('[Pt](Cl)(Cl)(N)N').props,
+      env.featurise('[Pt](Cl)(Cl)(N)N').fp);
+    check('something unlike the training set is flagged as an extrapolation',
+      far.outside.includes('clogp'), JSON.stringify(far.outside));
+
+    /* a classifier on the same data, cut at the median */
+    const sorted = rows.map((r) => r.y).sort((a, b) => a - b);
+    const cut = sorted[Math.floor(sorted.length / 2)];
+    const cls = Train.run({
+      name: 'greasy', endpoint: 'clogp', task: 'classification', algo: 'forest',
+      split: 'random', testFraction: 0.25, folds: 3, nTrees: 80, yRandom: 0,
+      seed: 7, threshold: cut, rows,
+    }, env);
+    check('a classifier separates the classes', cls.report.external.auc > 0.75,
+      `AUC ${cls.report.external.auc.toFixed(3)}`);
+    check('classification reports MCC and balanced accuracy',
+      Number.isFinite(cls.report.external.mcc) && Number.isFinite(cls.report.external.balanced),
+      `${cls.report.external.mcc.toFixed(2)} / ${cls.report.external.balanced.toFixed(2)}`);
+
+    /* ridge and neighbours, as baselines */
+    for (const algo of ['ridge', 'knn']) {
+      const alt = Train.run({
+        name: algo, endpoint: 'clogp', task: 'regression', algo,
+        split: 'random', testFraction: 0.25, folds: 3, yRandom: 0, seed: 42, rows,
+      }, env);
+      check(`${algo} trains and predicts`, Number.isFinite(alt.report.external.q2),
+        `Q2ext ${alt.report.external.q2.toFixed(3)}`);
+    }
+
+    /* the statistics themselves, against values worked out by hand */
+    const obs = [1, 2, 3, 4, 5];
+    const perfect = QSAR.stats(obs, obs, 3);
+    check('a perfect fit scores one', Math.abs(perfect.q2 - 1) < 1e-12 && Math.abs(perfect.k - 1) < 1e-12);
+    check('the acceptability criteria all pass on it', QSAR.acceptability(perfect).passed === 6);
+    const flat = QSAR.stats(obs, [3, 3, 3, 3, 3], 3);
+    check('predicting the mean scores zero', Math.abs(flat.q2) < 1e-12, String(flat.q2));
+    check('AUC of a perfect ranking is one',
+      QSAR.auc([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]) === 1);
+    check('AUC of a reversed ranking is zero',
+      QSAR.auc([0, 0, 1, 1], [0.9, 0.8, 0.2, 0.1]) === 0);
+  }
 
   console.log('\nreproducibility');
   const again = drive('denovo (same seed)', Generate.STRATEGIES.denovo,

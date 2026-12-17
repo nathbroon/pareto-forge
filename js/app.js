@@ -1,4 +1,4 @@
-/* Pareto Forge - the page. Holds the state, draws the interface, and hands
+/* Edgeworth - the page. Holds the state, draws the interface, and hands
    the work to js/worker.js. Nothing here does chemistry except depiction.
    Copyright (c) 2026 Nathan Brown, Croftware. MIT. */
 
@@ -100,7 +100,23 @@ const SETTINGS = [
 
 /* ------------------------------------------------------------ boot */
 
+/* Settings written before the rename live under the old slug; move them across
+   once so nobody loses their saved profiles or window layout. */
+function migrateStorage() {
+  try {
+    if (localStorage.getItem('edgeworth-migrated')) return;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith('pareto-forge')) continue;
+      const to = k.replace('pareto-forge', 'edgeworth');
+      if (localStorage.getItem(to) === null) localStorage.setItem(to, localStorage.getItem(k));
+    }
+    localStorage.setItem('edgeworth-migrated', '1');
+  } catch (err) { /* private browsing; nothing to carry over */ }
+}
+
 async function boot() {
+  migrateStorage();
   try {
     S.config = await (await fetch('config.json')).json();
   } catch (err) {
@@ -113,13 +129,22 @@ async function boot() {
   }
   const b = S.config.branding || {};
   if (b.title) { $('#brandName').textContent = b.title; document.title = `${b.title} — multi-objective molecular design`; }
-  if (b.subtitle) $('#brandTag').textContent = b.subtitle;
+  /* the subtitle is a tooltip on the brand rather than a line of text in the
+     header: it is read once and then only takes up room */
+  if (b.subtitle) $('.brand').dataset.tip = `${b.title || 'Edgeworth'} — ${b.subtitle}`;
   /* the accent is applied per theme in applyTheme, so branding does not
      override the light palette with a dark-theme colour */
 
   restore();
+  /* the controls come first: everything below here expects the buttons, the
+     menu bar and the tool rows to exist */
+  UI.startTooltips();
+  Chrome.buildChrome(actions());
+  wireSession();
+  wireModels();
+
   let savedTheme = 'system';
-  try { savedTheme = localStorage.getItem('pareto-forge-theme') || 'system'; } catch (err) { /* fine */ }
+  try { savedTheme = localStorage.getItem('edgeworth-theme') || 'system'; } catch (err) { /* fine */ }
   S.theme = savedTheme;
   document.documentElement.dataset.theme = resolveTheme(savedTheme);
   buildStrategies();
@@ -148,7 +173,7 @@ async function boot() {
     onSelect: (list, mode) => applySelection(list, mode),
     onCount: (n) => { if (!n) Charts.open('scatter'); },
     onLayout: (mode) => {
-      $$('#chartLayoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === mode));
+      Chrome.markLayout('chartLayoutSeg', mode);
     },
   });
   Charts.open('scatter', { x: 'mw', y: 'clogp', colour: 'score' });
@@ -165,7 +190,7 @@ async function boot() {
       setTimeout(() => { Charts.redrawAll(); Viewers.resizeAll(); }, 30);
     },
     onLayout: (mode) => {
-      $$('#layoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === mode));
+      Chrome.markLayout('layoutSeg', mode);
     },
     onAdd: (panel, anchor) => panelMenu(panel, anchor),
     onBlocked: () => toast('The browser blocked that window — allow pop-ups for this'
@@ -224,8 +249,16 @@ function onWorker(ev) {
       S.results = m.results.map((c) => Object.assign(c, (S.carry && S.carry.get(c.smiles)) || {}));
       renderAll();
       break;
+    case 'train-progress': Models.onProgress(m); break;
+    case 'trained':
+      Models.onTrained(m.model, m.report);
+      toast(`Model ${m.model.name} trained.`);
+      break;
+    case 'predicted': onPredicted(m.results); break;
+    case 'models': break;
     case 'error':
       toast(m.error, true);
+      Models.onError(m.error);
       stopUi();
       break;
     default: break;
@@ -420,6 +453,7 @@ const DEFAULT_KEYS = ['mw', 'clogp', 'tpsa', 'hbd', 'hba', 'rotb', 'fsp3', 'qed'
 
 function buildProfile(presetName) {
   if (presetName) {
+    S.preset = presetName;
     const keys = S.profile.length ? S.profile.map((p) => p.key) : DEFAULT_KEYS.slice();
     const extra = Object.keys(Objectives.PRESETS[presetName].over || {})
       .filter((k) => !keys.includes(k));
@@ -660,7 +694,7 @@ function buildPropDialog() {
    brought back: the curves, the weights, the filters, the scoring model and
    any expression. They live in this browser; Export writes one to a file. */
 function loadPatterns() {
-  try { S.patterns = JSON.parse(localStorage.getItem('pareto-forge-profiles') || '{}'); } catch (err) { S.patterns = {}; }
+  try { S.patterns = JSON.parse(localStorage.getItem('edgeworth-profiles') || '{}'); } catch (err) { S.patterns = {}; }
   renderPatterns();
 }
 
@@ -681,7 +715,7 @@ function savePattern(name) {
     saved: new Date().toISOString().slice(0, 10),
   };
   try {
-    localStorage.setItem('pareto-forge-profiles', JSON.stringify(S.patterns));
+    localStorage.setItem('edgeworth-profiles', JSON.stringify(S.patterns));
   } catch (err) {
     toast('This browser would not store that profile.', true);
     return;
@@ -707,7 +741,7 @@ function loadPattern(name) {
 function deletePattern(name) {
   if (!name || !S.patterns[name]) return;
   delete S.patterns[name];
-  try { localStorage.setItem('pareto-forge-profiles', JSON.stringify(S.patterns)); } catch (err) { /* fine */ }
+  try { localStorage.setItem('edgeworth-profiles', JSON.stringify(S.patterns)); } catch (err) { /* fine */ }
   renderPatterns();
   toast(`Deleted “${name}”.`);
 }
@@ -1027,6 +1061,7 @@ function onProgress(m) {
 }
 
 function onDone(m) {
+  Session.touch();
   stopUi();
   S.results = m.results;
   $('#runline').textContent = `${m.stopped ? 'stopped' : 'done'} · ${m.scored} scored · `
@@ -1175,8 +1210,18 @@ function renderTable() {
       const v = c.props[k];
       const d = spec.use ? Objectives.desirability(v, spec) : null;
       const colour = d === null ? '' : `color:${d > 0.75 ? 'var(--good)' : d > 0.35 ? 'var(--warm)' : 'var(--bad)'}`;
-      tr.append(el('td', { style: colour, title: d === null ? '' : `desirability ${d.toFixed(2)}` },
-        fmt(v, spec.decimals)));
+      /* a prediction from outside a model's applicability domain is shown, but
+         marked: it is an extrapolation, and saying so is the whole point of
+         having a domain at all */
+      const extrapolated = k.startsWith('m:') && c.outside
+        && c.outside.includes(k.slice(2));
+      tr.append(el('td', {
+        style: colour,
+        class: extrapolated ? 'extrap' : '',
+        'data-tip': extrapolated
+          ? `Outside ${k.slice(2)}'s applicability domain — an extrapolation`
+          : (d === null ? null : `desirability ${d.toFixed(2)}`),
+      }, fmt(v, spec.decimals)));
     });
     const acts = el('td', { class: 'acts l' });
     const b3d = el('button', {
@@ -1195,6 +1240,10 @@ function renderTable() {
     tr.append(acts);
     const notes = [];
     if (!c.ok) notes.push(`<span class="vio">fails ${c.violations.join(', ')}</span>`);
+    if (c.outside && c.outside.length) {
+      notes.push('<span style="color:var(--warm)">outside the domain of '
+        + `${c.outside.join(', ')}</span>`);
+    }
     if (c.pending && c.pending.length) {
       notes.push(`<span style="color:var(--dim)">${c.pending.join(' and ')} not computed`
         + ' — scored on the rest</span>');
@@ -1302,7 +1351,9 @@ function afterSelection() {
   $('#selInfo').textContent = n ? `${n.toLocaleString()} selected` : '';
   $('#btnSelClear').hidden = !n;
   $('#btnSelOnly').hidden = !n;
-  $('#btnSelOnly').textContent = S.onlySelected ? 'Show all again' : 'Keep only these';
+  const only = $('#btnSelOnly');
+  only.dataset.tip = S.onlySelected ? 'Show every hit again' : 'Keep only the selected candidates';
+  only.classList.toggle('on', S.onlySelected);
   Charts.redrawAll();
   renderTable();
   renderSeries();
@@ -1390,14 +1441,7 @@ function showInWindow(kind, c) {
       dockOne(c, win);
       return;
     }
-    Viewers.add(win, {
-      key: `pose:${c.smiles}`,
-      role: 'hit',
-      label: `#${c.rank}`,
-      sub: `dock ${fmt(c.props.dock, 2)}`,
-      data: c.dockPose,
-      format: 'pdb',
-    });
+    addHitToPanel(win, 'poses', c);
     return;
   }
   if (!S.queryMolblock) {
@@ -1416,15 +1460,7 @@ function showInWindow(kind, c) {
     return;
   }
   if (c.molblock) {
-    Viewers.add(win, {
-      key: `overlay:${c.smiles}`,
-      role: 'hit',
-      label: `#${c.rank}`,
-      sub: `shape ${fmt(c.props.shape, 3)}`,
-      data: c.molblock,
-      format: 'sdf',
-      points: c.points || null,
-    });
+    addHitToPanel(win, 'overlay', c);
     return;
   }
   /* never been through the 3D tier: do it now, for this one molecule */
@@ -1596,6 +1632,8 @@ async function prepareReceptor(text, name) {
       pdbqt: prepared.pdbqt,
       box,
       site: info.site,
+      residues: info.nResidues,
+      atoms: prepared.nAtoms,
       ligandPdb: info.site ? pdb.writePDB(info.site.atoms) : null,
     };
     $('#receptorInfo').innerHTML = `<b>${name}</b> ready · `
@@ -1710,7 +1748,7 @@ function exportCsv() {
     lines.push([c.rank, `"${c.smiles}"`, c.score, (c.front || 0) + 1, c.ok ? 'yes' : 'no',
       ...keys.map((k) => (c.props[k] === undefined ? '' : c.props[k]))].join(','));
   });
-  download(lines.join('\n'), 'pareto-forge-hits.csv', 'text/csv');
+  download(lines.join('\n'), 'edgeworth-hits.csv', 'text/csv');
 }
 
 function exportSdf() {
@@ -1735,7 +1773,7 @@ function exportSdf() {
       .concat(keys.filter((k) => c.props[k] !== undefined).map((k) => `>  <${k}>\n${c.props[k]}`));
     blocks.push(`${mb}\n${props.join('\n\n')}\n\n$$$$`);
   });
-  download(blocks.join('\n'), 'pareto-forge-hits.sdf', 'chemical/x-mdl-sdfile');
+  download(blocks.join('\n'), 'edgeworth-hits.sdf', 'chemical/x-mdl-sdfile');
 }
 
 function download(text, name, type) {
@@ -1777,7 +1815,7 @@ function applyTheme(choice, quiet) {
   const accent = resolved === 'light' ? (brand.accentLight || brand.accent) : brand.accent;
   if (accent) document.documentElement.style.setProperty('--accent', accent);
   else document.documentElement.style.removeProperty('--accent');
-  try { localStorage.setItem('pareto-forge-theme', choice); } catch (err) { /* fine */ }
+  try { localStorage.setItem('edgeworth-theme', choice); } catch (err) { /* fine */ }
 
   if (themeTimer) { clearInterval(themeTimer); themeTimer = null; }
   if (choice === 'clock') themeTimer = setInterval(() => applyTheme('clock', true), 300000);
@@ -1813,7 +1851,7 @@ function toast(text, bad) {
 
 function save() {
   try {
-    localStorage.setItem('pareto-forge', JSON.stringify({
+    localStorage.setItem('edgeworth', JSON.stringify({
       strategy: S.strategy,
       model: S.model,
       profile: S.profile,
@@ -1831,7 +1869,7 @@ function save() {
 
 function restore() {
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem('pareto-forge') || 'null'); } catch (err) { saved = null; }
+  try { saved = JSON.parse(localStorage.getItem('edgeworth') || 'null'); } catch (err) { saved = null; }
   if (!saved) return;
   S.strategy = saved.strategy || S.strategy;
   S.model = saved.model || S.model;
@@ -1848,11 +1886,15 @@ Clc1ccc(CN2CCOCC2)cc1`;
 
 function about() {
   const dlg = $('#dlgAbout');
-  dlg.innerHTML = `<h3>Pareto Forge</h3>
+  dlg.innerHTML = `<h3>Edgeworth</h3>
     <p style="font-size:12.5px;color:var(--ink2);line-height:1.6">
       Multi-objective molecular design, run entirely in your browser. Nothing you type
       is sent anywhere: RDKit, OpenChemLib, AutoDock Vina and Open Babel are all compiled
       to WebAssembly and served from this page.</p>
+    <p class="hint">Named for Francis Ysidro Edgeworth (1845–1926), who drew the
+      trade-off frontier between competing objectives two decades before Pareto —
+      and because what the page does is weigh the worth of a compound at the edge
+      of what is achievable.</p>
     <div class="kv">
       <span>Chemistry</span><b>RDKit MinimalLib (WASM)</b>
       <span>Conformers</span><b>OpenChemLib, MMFF94s+</b>
@@ -1861,6 +1903,8 @@ function about() {
       <span>Docking</span><b>AutoDock Vina 1.2.3 (WASM), optional</b>
       <span>Fragmentation</span><b>RDKit MMPA; joins by molzip</b>
       <span>De novo</span><b>graph genetic algorithm, after CoG (Brown, 2003)</b>
+      <span>Models</span><b>random forest, ridge, k-NN, trained here</b>
+      <span>Validation</span><b>held-out set, k-fold CV, y-randomisation, Williams plot</b>
     </div>
     <p class="hint">Operator weights in the genetic algorithm: crossover 0.35, grow 0.2,
       swap 0.2, trim 0.1, scaffold hop 0.08, transform 0.07. The ranking model you pick
@@ -1904,14 +1948,13 @@ function wire() {
   $('#btnStop').onclick = () => { S.worker.postMessage({ cmd: 'stop' }); };
   $('#btnClear').onclick = () => { S.results = []; S.selected = null; renderAll(); };
   $('#btnAddProp').onclick = () => { buildPropDialog(); $('#dlgProp').showModal(); };
+  $('#btnModelNew').onclick = () => Models.buildDialog();
+  $('#btnModelLoad').onclick = () => Models.openFile();
   $('#btnPropClose').onclick = () => $('#dlgProp').close();
   $('#btnAbout').onclick = about;
   $('#btnPanelOverlay').onclick = () => openWindow('overlay');
   $('#btnPanelPoses').onclick = () => openWindow('poses');
   $('#btnPanelClose').onclick = () => { Viewers.closeAll(); renderTable(); };
-  $$('#layoutSeg button').forEach((b) => {
-    b.onclick = () => Viewers.setLayout(b.dataset.layout);
-  });
   $('#btnSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
   $('#btnRunSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
   $('#btnSettingsClose').onclick = () => $('#dlgSettings').close();
@@ -1929,8 +1972,6 @@ function wire() {
     $('#dlgPattern').close();
   };
   $('#btnPatternDelete').onclick = () => deletePattern($('#patterns').value);
-  $('#btnExportCsv').onclick = exportCsv;
-  $('#btnExportSdf').onclick = exportSdf;
   $('#btnProfileSave').onclick = () => download(
     JSON.stringify({ profile: S.profile, model: S.model, expression: $('#expression').value }, null, 2),
     'profile.json', 'application/json',
@@ -2036,13 +2077,6 @@ function wire() {
   };
 
   /* charts */
-  $('#btnChartScatter').onclick = () => Charts.open('scatter');
-  $('#btnChartHist').onclick = () => Charts.open('histogram', { x: 'score' });
-  $('#btnChartBox').onclick = () => Charts.open('box', { x: 'clogp', split: 'front' });
-  $('#btnChartProfile').onclick = () => Charts.open('parallel');
-  $$('#chartLayoutSeg button').forEach((b) => {
-    b.onclick = () => Charts.setLayout(b.dataset.layout);
-  });
   $('#btnSelClear').onclick = () => applySelection([], 'replace');
   $('#btnSelOnly').onclick = () => {
     S.onlySelected = !S.onlySelected;
@@ -2094,6 +2128,7 @@ function wire() {
       window.addEventListener('pointerup', up);
     };
   };
+  wireDeskMenus();
   drag($('#gutterV'), 'v');
   drag($('#gutterH'), 'h');
   drag($('#gutterD'), 'd');
@@ -2103,8 +2138,609 @@ function wire() {
     renderCurves();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !S.running) run();
+    const cmd = e.metaKey || e.ctrlKey;
+    if (!cmd) return;
+    if (e.key === 'Enter' && !S.running) { run(); return; }
+    if (e.key === 's' || e.key === 'S') { e.preventDefault(); Session.save(); return; }
+    if (e.key === 'o' || e.key === 'O') { e.preventDefault(); Session.open(); return; }
+    if (e.key === 'j' || e.key === 'J') { e.preventDefault(); tidyWindows('all'); }
   });
+}
+
+/* ------------------------------------------------------------- export */
+
+/* One routine for every tabular format: the delimiter and the row set are
+   choices, not separate code paths. Everything the run computed goes in,
+   including model predictions and docking scores, because a column that was
+   expensive to produce is the one worth keeping. */
+function exportRows(fmt, opts) {
+  const o = Object.assign({ scope: 'all', threeD: 'best' }, opts || {});
+  if (!S.results.length) { toast('Nothing to export yet.'); return; }
+  let rows = sortedResults();
+  if (o.scope === 'selected' && S.selection && S.selection.size) {
+    rows = rows.filter((c) => S.selection.has(c.smiles));
+  } else if (o.scope === 'visible') {
+    const shown = new Set(visibleResults().map((c) => c.smiles));
+    rows = rows.filter((c) => shown.has(c.smiles));
+  }
+  if (!rows.length) { toast('That selection is empty.'); return; }
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (fmt === 'sdf') { exportSdfRows(rows, o, stamp); return; }
+
+  const sep = fmt === 'tsv' ? '\t' : ',';
+  const keys = usedKeys();
+  const extra = [];
+  if (rows.some((c) => Number.isFinite(c.dockScore))) extra.push('dock_kcal', 'ligand_efficiency');
+  if (rows.some((c) => c.parent)) extra.push('parent', 'operator');
+  const head = ['rank', 'smiles', 'score', 'front', 'passes_filters', ...keys, ...extra];
+  const cell = (v) => {
+    if (v === undefined || v === null || Number.isNaN(v)) return '';
+    const t = String(v);
+    if (fmt === 'tsv') return t.replace(/[\t\n\r]/g, ' ');
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const lines = [head.join(sep)];
+  for (const c of rows) {
+    const out = [c.rank, c.smiles, c.score, (c.front || 0) + 1, c.ok ? 'yes' : 'no',
+      ...keys.map((k) => c.props[k])];
+    if (extra.includes('dock_kcal')) out.push(c.dockScore, c.ligandEff);
+    if (extra.includes('parent')) out.push(c.parent, c.op);
+    lines.push(out.map(cell).join(sep));
+  }
+  download(lines.join('\n'), `edgeworth-hits-${stamp}.${fmt}`,
+    fmt === 'tsv' ? 'text/tab-separated-values' : 'text/csv');
+  toast(`${rows.length.toLocaleString()} hits exported.`);
+}
+
+/* An SDF carries the geometry as well as the numbers. "best" means the posed
+   conformer where there is one, the docked pose in preference to it, and a
+   fresh 2D depiction only as a fallback. */
+function exportSdfRows(rows, o, stamp) {
+  if (!S.rdkit) { toast('The chemistry engine is still starting.', true); return; }
+  const keys = usedKeys();
+  const blocks = [];
+  let posed = 0;
+  for (const c of rows.slice(0, 5000)) {
+    let mb = null;
+    let source = '2D';
+    if (o.threeD !== 'none') {
+      if (o.threeD === 'pose' || o.threeD === 'best') {
+        if (c.dockPose) {
+          try { mb = pdbToMolblock(c.dockPose, c.smiles); source = 'docked pose'; } catch (err) { mb = null; }
+        }
+      }
+      if (!mb && c.molblock && o.threeD !== 'pose') { mb = c.molblock; source = 'overlay conformer'; }
+    }
+    if (!mb) {
+      let mol = null;
+      try {
+        mol = S.rdkit.get_mol(c.smiles);
+        if (mol && mol.is_valid()) { mol.set_new_coords(); mb = mol.get_molblock(); }
+      } catch (err) { mb = null; } finally { if (mol) mol.delete(); }
+    }
+    if (!mb) continue;
+    if (source !== '2D') posed += 1;
+    const tags = [['rank', c.rank], ['score', c.score], ['smiles', c.smiles],
+      ['front', (c.front || 0) + 1], ['passes_filters', c.ok ? 'yes' : 'no'],
+      ['geometry', source]];
+    if (Number.isFinite(c.dockScore)) tags.push(['dock_kcal', c.dockScore], ['ligand_efficiency', c.ligandEff]);
+    if (c.parent) tags.push(['parent', c.parent], ['operator', c.op]);
+    for (const k of keys) if (c.props[k] !== undefined) tags.push([k, c.props[k]]);
+    const props = tags.filter(([, v]) => v !== undefined && v !== null && !Number.isNaN(v))
+      .map(([k, v]) => `>  <${k}>\n${v}`);
+    blocks.push(`${mb}\n${props.join('\n\n')}\n\n$$$$`);
+  }
+  download(blocks.join('\n'), `edgeworth-hits-${stamp}.sdf`, 'chemical/x-mdl-sdfile');
+  toast(`${blocks.length.toLocaleString()} structures exported, ${posed.toLocaleString()} with 3D coordinates.`);
+}
+
+/* The docked pose comes back as PDB; RDKit turns it into a molblock so the SDF
+   holds a proper connection table rather than a bare atom list. */
+function pdbToMolblock(pdbText, smiles) {
+  let mol = null;
+  let ref = null;
+  try {
+    mol = S.rdkit.get_mol_from_pdb ? S.rdkit.get_mol_from_pdb(pdbText) : null;
+    if (!mol) {
+      /* MinimalLib without a PDB reader: fall back to the template's bonds and
+         the pose's coordinates, which is all an SDF needs. */
+      ref = S.rdkit.get_mol(smiles);
+      if (!ref || !ref.is_valid()) return null;
+      ref.set_new_coords(true);
+      return coordsOnto(ref.get_molblock(), pdbText);
+    }
+    return mol.get_molblock();
+  } catch (err) {
+    return null;
+  } finally {
+    if (mol) mol.delete();
+    if (ref) ref.delete();
+  }
+}
+
+/* Put the heavy-atom coordinates of a PDB pose onto a molblock that already has
+   the right bonds, atom for atom in file order. */
+function coordsOnto(molblock, pdbText) {
+  const xyz = [];
+  for (const line of pdbText.split('\n')) {
+    if (!/^(ATOM|HETATM)/.test(line)) continue;
+    const elem = (line.slice(76, 78).trim() || line.slice(12, 16).trim()).replace(/[0-9]/g, '');
+    if (elem.toUpperCase() === 'H') continue;
+    xyz.push([parseFloat(line.slice(30, 38)), parseFloat(line.slice(38, 46)), parseFloat(line.slice(46, 54))]);
+  }
+  const lines = molblock.split('\n');
+  const counts = lines[3] || '';
+  const n = parseInt(counts.slice(0, 3), 10);
+  if (!Number.isFinite(n) || xyz.length < n) return molblock;
+  for (let i = 0; i < n; i++) {
+    const [x, y, z] = xyz[i];
+    const rest = lines[4 + i].slice(30);
+    lines[4 + i] = `${x.toFixed(4).padStart(10)}${y.toFixed(4).padStart(10)}${z.toFixed(4).padStart(10)}${rest}`;
+  }
+  return lines.join('\n');
+}
+
+function exportDialog() {
+  const dlg = $('#dlgExport');
+  const n = S.selection ? S.selection.size : 0;
+  dlg.innerHTML = `<h3>Export the hits</h3>
+    <div class="frow"><label>Format</label>
+      <select id="expFmt">
+        <option value="csv">CSV — comma separated</option>
+        <option value="tsv">TSV — tab separated</option>
+        <option value="sdf">SDF — structures with properties</option>
+      </select></div>
+    <div class="frow"><label>Rows</label>
+      <select id="expScope">
+        <option value="all">Every hit (${S.results.length.toLocaleString()})</option>
+        <option value="visible">Those on screen</option>
+        <option value="selected"${n ? '' : ' disabled'}>The selection (${n.toLocaleString()})</option>
+      </select></div>
+    <div class="frow" id="expGeomRow" hidden><label>Geometry</label>
+      <select id="expGeom">
+        <option value="best">Best available — docked pose, else overlay conformer</option>
+        <option value="pose">Docked poses only</option>
+        <option value="conf">Overlay conformers only</option>
+        <option value="none">Flat depiction only</option>
+      </select></div>
+    <div class="btnrow"><button class="btn primary" id="expGo">Export</button>
+      <button class="btn" id="expCancel">Cancel</button></div>`;
+  const sync = () => { $('#expGeomRow').hidden = $('#expFmt').value !== 'sdf'; };
+  $('#expFmt').onchange = sync;
+  sync();
+  $('#expCancel').onclick = () => dlg.close();
+  $('#expGo').onclick = () => {
+    const fmt = $('#expFmt').value;
+    const geom = $('#expGeom') ? $('#expGeom').value : 'best';
+    dlg.close();
+    exportRows(fmt, { scope: $('#expScope').value, threeD: geom === 'conf' ? 'best' : geom });
+  };
+  dlg.showModal();
+}
+
+function exportMenu(e) {
+  const r = (e.currentTarget || e.target).getBoundingClientRect();
+  UI.popupMenu(r.left - 60, r.bottom + 4, [
+    { label: 'CSV', icon: 'export', run: () => exportRows('csv') },
+    { label: 'TSV', icon: 'export', run: () => exportRows('tsv') },
+    { label: 'SDF, with 3D where there is any', icon: 'export', run: () => exportRows('sdf') },
+    { sep: true },
+    { label: 'Export…', icon: 'settings', run: exportDialog },
+  ]);
+}
+
+/* ------------------------------------------------------- view commands */
+
+function tidyWindows(which) {
+  if (which === 'charts' || which === 'all') Windows.tidy($('#viewdock'));
+  if (which === 'panels' || which === 'all') Windows.tidy($('#dock'));
+}
+
+function resetLayout() {
+  Windows.reset($('#viewdock'));
+  Windows.reset($('#dock'));
+  Charts.setLayout('grid');
+  Viewers.setLayout('grid');
+  document.documentElement.style.removeProperty('--view-size');
+  document.documentElement.style.removeProperty('--dock-size');
+  document.documentElement.style.removeProperty('--rail-w');
+  Charts.redrawAll();
+  Viewers.resizeAll();
+}
+
+function colourMenu() {
+  const host = $('#viewbar');
+  const r = host.getBoundingClientRect();
+  const choices = [['score', 'Score'], ['front', 'Pareto front'],
+    ...S.profile.map((p) => [p.key, p.label])];
+  UI.popupMenu(r.left + 180, r.bottom + 4, choices.map(([key, label]) => ({
+    label,
+    run: () => { Charts.colourAll(key); },
+  })));
+}
+
+/* Right-clicking a panel or a chart gives the window commands, as it would on
+   a desktop. */
+function wireDeskMenus() {
+  for (const [host, sel] of [[$('#viewdock'), '.chart'], [$('#dock'), '.panel']]) {
+    host.addEventListener('contextmenu', (e) => {
+      const el = e.target.closest(sel);
+      if (!el || !Windows.isFree(host)) return;
+      e.preventDefault();
+      const items = Windows.menuItems(host, el).filter((i) => !i.sep);
+      if (items.length) UI.popupMenu(e.clientX, e.clientY, items);
+    });
+  }
+}
+
+/* ------------------------------------------------------------ actions */
+
+/* Everything the menu bar can do, in one place. The bar itself knows nothing
+   about the application beyond this object. */
+function actions() {
+  return {
+    /* bench */
+    benchNew: () => Session.fresh(),
+    benchOpen: () => Session.open(),
+    benchSave: () => Session.save(),
+    benchSaveAs: () => Session.saveAs(),
+    benchRestore: () => Session.restore(),
+    hasAutosave: () => Session.hasAutosave(),
+
+    /* export */
+    exportRows: (fmt) => exportRows(fmt),
+    exportDialog,
+    exportMenu,
+    exportProfile: () => download(JSON.stringify({ scoring: S.model, profile: S.profile }, null, 2),
+      'edgeworth-profile.json', 'application/json'),
+
+    /* design */
+    run: () => run(),
+    stop: () => { S.worker.postMessage({ cmd: 'stop' }); },
+    rescore: () => rescore(),
+    clear: () => { S.results = []; S.selected = null; renderAll(); },
+    isRunning: () => !!S.running,
+    hasHits: () => S.results.length > 0,
+    addProperty: () => { buildPropDialog(); $('#dlgProp').showModal(); },
+    importProfile: () => $('#profileFile').click(),
+    runSettings: () => { buildSettings(); $('#dlgSettings').showModal(); },
+    presets: () => Object.entries(Objectives.PRESETS).map(([name, p]) => ({ name, label: p.label })),
+    presetIs: (name) => S.preset === name,
+    usePreset: (name) => { buildProfile(name); save(); if (S.results.length) rescore(); },
+    patterns: () => Object.keys(S.patterns || {}),
+    usePattern: (name) => loadPattern(name),
+
+    /* models */
+    models: () => Models.list().map((m) => ({
+      name: m.name,
+      task: m.task,
+      on: !!m.on,
+      headline: m.task === 'classification' ? fmt(m.stats.auc, 2) : fmt(m.stats.q2, 2),
+    })),
+    modelNew: () => Models.buildDialog(),
+    modelLoad: () => Models.openFile(),
+    modelSave: () => Models.saveFile(),
+    modelRemove: () => Models.removeDialog(),
+    modelToggle: (name) => Models.toggle(name),
+    modelReport: () => Models.reportDialog(),
+
+    /* views */
+    addChart: (kind) => {
+      if (kind === 'histogram') Charts.open('histogram', { x: 'score' });
+      else if (kind === 'box') Charts.open('box', { x: 'clogp', split: 'front' });
+      else if (kind === 'model') Charts.open('model');
+      else Charts.open(kind);
+    },
+    addPanel: (kind) => openWindow(kind),
+    chartLayout: (mode) => Charts.setLayout(mode),
+    panelLayout: (mode) => Viewers.setLayout(mode),
+    layoutOf: (which) => (which === 'charts' ? Charts.currentLayout() : Viewers.currentLayout()),
+    tidy: tidyWindows,
+    resetLayout,
+    colourMenu,
+    cycleTheme: () => {
+      const order = ['system', 'clock', 'light', 'dark'];
+      const next = order[(order.indexOf(S.theme) + 1) % order.length];
+      applyTheme(next);
+      toast(`Theme: ${next === 'clock' ? 'by the time of day' : next}`);
+    },
+    hasSelection: () => !!(S.selection && S.selection.size),
+    clearSelection: () => applySelection([], 'replace'),
+    keepSelection: () => { S.onlySelected = !S.onlySelected; afterSelection(); },
+  };
+}
+
+/* -------------------------------------------------------------- bench */
+
+/* What goes in a bench file. The hits carry their 3D where they have any, so
+   an overlay or a docked pose is still there when the file is reopened — that
+   is the expensive part of a session and the part worth keeping. */
+function benchSnapshot(opts) {
+  save();                       /* refresh S.settings from the live inputs */
+  const pool = poolFromText();
+  const heavy = !opts.autosave;
+  return {
+    bench: Session.fileName() || '',
+    query: $('#query').value,
+    use3d: $('#use3d').checked,
+    useNovelty: $('#useNovelty').checked,
+    strategy: S.strategy,
+    settings: S.settings,
+    transforms: S.transforms,
+    pools: { caps: pool.caps, linkers: pool.linkers, source: S.pools.source },
+    scoring: S.model,
+    expression: ($('#expression') || {}).value || '',
+    preset: S.preset || null,
+    profile: S.profile,
+    patterns: S.patterns,
+    queryMolblock: S.queryMolblock,
+    queryInfo: S.queryInfo,
+    results: S.results.map((c) => ({
+      smiles: c.smiles,
+      props: c.props,
+      score: c.score,
+      rank: c.rank,
+      front: c.front,
+      ok: c.ok,
+      pending: c.pending,
+      parent: c.parent,
+      op: c.op,
+      molblock: c.molblock || null,
+      dockPose: c.dockPose || null,
+      dockScore: c.dockScore,
+      ligandEff: c.ligandEff,
+      dockModes: c.dockModes || null,
+      points: c.points || null,
+    })),
+    selection: [...(S.selection || [])],
+    onlySelected: S.onlySelected,
+    sort: S.sort,
+    tableMode: S.tableMode,
+    receptor: S.receptor ? {
+      name: S.receptor.name,
+      site: S.receptor.site ? { resName: S.receptor.site.resName } : null,
+      ligandPdb: heavy ? S.receptor.ligandPdb : null,
+      box: S.receptor.box,
+      residues: S.receptor.residues,
+      atoms: S.receptor.atoms,
+      pdbqt: heavy ? S.receptor.pdbqt : null,
+      pdb: heavy ? S.receptor.pdb : null,
+    } : null,
+    models: Models.serialise(),
+    views: {
+      charts: Charts.describe(),
+      chartLayout: Charts.currentLayout(),
+      chartGeometry: Windows.save($('#viewdock')),
+      panels: Viewers.describe(),
+      panelLayout: Viewers.currentLayout(),
+      panelGeometry: Windows.save($('#dock')),
+      sizes: {
+        rail: document.documentElement.style.getPropertyValue('--rail-w'),
+        view: document.documentElement.style.getPropertyValue('--view-size'),
+        dock: document.documentElement.style.getPropertyValue('--dock-size'),
+      },
+    },
+    theme: S.theme,
+  };
+}
+
+function benchApply(d) {
+  /* inputs and search space */
+  if (typeof d.query === 'string') $('#query').value = d.query;
+  $('#use3d').checked = !!d.use3d;
+  $('#useNovelty').checked = d.useNovelty !== false;
+  S.strategy = d.strategy || S.strategy;
+  S.settings = d.settings || {};
+  S.transforms = d.transforms || S.transforms;
+  buildStrategies();
+  buildStratOptions();
+  if (d.pools) {
+    S.pools = { caps: d.pools.caps, linkers: d.pools.linkers, source: d.pools.source || 'bench' };
+    if (d.pools.caps) $('#capsText').value = d.pools.caps.join('\n');
+    if (d.pools.linkers) $('#linkersText').value = d.pools.linkers.join('\n');
+    renderPool();
+  }
+
+  /* profile */
+  S.model = d.scoring || S.model;
+  S.preset = d.preset || null;
+  if (d.expression && $('#expression')) $('#expression').value = d.expression;
+  if (Array.isArray(d.profile) && d.profile.length) S.profile = d.profile;
+  S.patterns = d.patterns || S.patterns;
+  buildModes();
+  renderPatterns();
+  renderCurves();
+
+  /* models come back before the hits, so predictions have somewhere to live */
+  Models.load(d.models || []);
+
+  /* hits */
+  S.queryMolblock = d.queryMolblock || null;
+  S.queryInfo = d.queryInfo || null;
+  S.results = (d.results || []).map((c) => Object.assign({ props: {} }, c));
+  S.selection = new Set(d.selection || []);
+  S.onlySelected = !!d.onlySelected;
+  S.sort = d.sort || S.sort;
+  S.tableMode = d.tableMode || 'table';
+  if (S.queryMolblock && S.worker) S.worker.postMessage({ cmd: 'reference', molblock: S.queryMolblock });
+
+  /* receptor */
+  S.receptor = d.receptor && d.receptor.pdbqt ? d.receptor : null;
+  if (d.receptor) {
+    $('#receptorInfo').innerHTML = S.receptor
+      ? `<b>${d.receptor.name}</b> · ${d.receptor.residues || '?'} residues`
+        + `${d.receptor.site ? ` · site ${d.receptor.site.resName}` : ''}`
+      : `<b>${d.receptor.name}</b> — the prepared receptor was not saved with this bench;`
+        + ' prepare it again to dock.';
+  }
+  $('#btnDockTop').disabled = !S.receptor || !S.results.length;
+
+  /* views */
+  const v = d.views || {};
+  if (v.sizes) {
+    for (const [k, prop] of [['rail', '--rail-w'], ['view', '--view-size'], ['dock', '--dock-size']]) {
+      if (v.sizes[k]) document.documentElement.style.setProperty(prop, v.sizes[k]);
+    }
+  }
+  Windows.load($('#viewdock'), v.chartGeometry);
+  Windows.load($('#dock'), v.panelGeometry);
+  Charts.restore(v.charts);
+  if (v.chartLayout) Charts.setLayout(v.chartLayout);
+  restorePanels(v.panels || [], v.panelLayout);
+
+  if (d.theme) applyTheme(d.theme, true);
+  renderQueryCard();
+  renderAll();
+  if (S.results.length) toast(`${S.results.length.toLocaleString()} hits restored.`);
+}
+
+/* Reopen the structure panels and put back what they were showing, taking the
+   geometry from the restored hits. */
+function restorePanels(list, layout) {
+  Viewers.closeAll();
+  const byKey = new Map();
+  for (const c of S.results) {
+    byKey.set(`overlay:${c.smiles}`, c);
+    byKey.set(`pose:${c.smiles}`, c);
+  }
+  for (const spec of list) {
+    const win = Viewers.open(spec.kind);
+    win.style = spec.style || win.style;
+    win.showHs = !!spec.showHs;
+    win.showFeat = !!spec.showFeat;
+    if (spec.kind === 'overlay' && S.queryMolblock) seedReferences(win);
+    if (spec.kind === 'poses' && S.receptor) seedReferences(win);
+    for (const item of spec.items || []) {
+      if (item.role !== 'hit') continue;
+      const c = byKey.get(item.key);
+      if (c) addHitToPanel(win, spec.kind, c);
+    }
+    Viewers.draw(win);
+  }
+  if (layout) Viewers.setLayout(layout);
+}
+
+/* The one place that turns a hit into a panel item, shared by the row buttons
+   and by reopening a bench. */
+function addHitToPanel(win, kind, c) {
+  if (kind === 'poses') {
+    if (!c.dockPose) return false;
+    Viewers.add(win, {
+      key: `pose:${c.smiles}`,
+      role: 'hit',
+      label: `#${c.rank}`,
+      sub: `dock ${fmt(c.props.dock !== undefined ? c.props.dock : c.dockScore, 2)}`,
+      data: c.dockPose,
+      format: 'pdb',
+    });
+    return true;
+  }
+  if (!c.molblock) return false;
+  Viewers.add(win, {
+    key: `overlay:${c.smiles}`,
+    role: 'hit',
+    label: `#${c.rank}`,
+    sub: `shape ${fmt(c.props.shape, 3)}`,
+    data: c.molblock,
+    format: 'sdf',
+    points: c.points || null,
+  });
+  return true;
+}
+
+function benchFresh() {
+  S.results = [];
+  S.selected = null;
+  S.selection = new Set();
+  S.onlySelected = false;
+  S.queryMolblock = null;
+  S.queryInfo = null;
+  Viewers.closeAll();
+  Charts.restore([]);
+  Models.load([]);
+  $('#query').value = '';
+  renderQueryCard();
+  renderAll();
+}
+
+function wireSession() {
+  Session.init({
+    snapshot: benchSnapshot,
+    apply: benchApply,
+    fresh: benchFresh,
+    hasWork: () => S.results.length > 0,
+    isBusy: () => S.running || S.docking,
+    toast,
+    download,
+    onName: (n) => {
+      document.title = n ? `${n} — Edgeworth` : 'Edgeworth — multi-objective molecular design';
+    },
+  });
+}
+
+/* -------------------------------------------------------------- models */
+
+function wireModels() {
+  Models.init({
+    rdkit: () => S.rdkit,
+    ready: () => S.ready,
+    toast,
+    download,
+    labels: () => Chem.PROPERTY_LABELS,
+    train: (job) => S.worker.postMessage({ cmd: 'train', job }),
+    /* a model's first curve is a suggestion, not an imposition: it only
+       applies if the property is not already in the profile */
+    suggestCurve: (key, curve) => {
+      const at = S.profile.find((p) => p.key === key);
+      if (at) return;
+      const spec = Objectives.buildProfile([key], null, Chem.PROPERTY_LABELS)[0];
+      Object.assign(spec, curve, { use: true, weight: 1 });
+      S.profile = S.profile.concat([spec]);
+      renderCurves();
+    },
+    dropProperty: (key) => {
+      S.profile = S.profile.filter((p) => p.key !== key);
+      S.results.forEach((c) => { delete c.props[key]; });
+      renderCurves();
+      renderAll();
+    },
+    onChange: () => {
+      pushModels();
+      save();
+      Session.touch();
+      renderCurves();
+      renderAll();
+    },
+    plot: (name) => {
+      Charts.open('model', { model: name });
+      toast('Model fit plotted. Zoom and select in it like any other chart.');
+    },
+  });
+}
+
+/* Tell the worker which models are live, then bring the hits on screen up to
+   date so a new model's column appears without another design run. */
+function pushModels() {
+  if (!S.worker) return;
+  const live = Models.list().map((m) => Object.assign({}, m, { on: !!m.on }));
+  S.worker.postMessage({ cmd: 'models', models: live });
+  if (S.results.length && live.some((m) => m.on)) {
+    S.worker.postMessage({
+      cmd: 'predict',
+      candidates: S.results.map((c) => ({ smiles: c.smiles })),
+    });
+  }
+}
+
+function onPredicted(rows) {
+  const byS = new Map(S.results.map((c) => [c.smiles, c]));
+  for (const r of rows) {
+    const c = byS.get(r.smiles);
+    if (!c) continue;
+    Object.assign(c.props, r.props);
+    c.outside = r.outside || null;
+  }
+  rescore();
 }
 
 boot();

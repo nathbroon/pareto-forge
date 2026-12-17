@@ -18,6 +18,8 @@ importScripts(
   url('../vendor/RDKit_minimal.js'),
   url('shape.js'),
   url('chem.js'),
+  url('qsar.js'),
+  url('train.js'),
   url('objectives.js'),
   url('build.js'),
   url('generate.js'),
@@ -199,6 +201,53 @@ function shapeScore(smiles, settings) {
 
 let job = null;   // { profile, model, settings, strategy, input, params }
 
+/* ------------------------------------------------------------ models */
+
+/* Models trained on the page, kept here so every candidate can be scored with
+   them as it is made. */
+let models = [];
+
+function setModels(list) {
+  models = Train.hydrate((list || []).filter((m) => m && m.fitted));
+}
+
+/* Parse one structure for the modelling table: largest fragment, canonical
+   form, descriptors and fingerprint. */
+function featurise(smiles, strip) {
+  let text = String(smiles || '').trim();
+  if (!text) return null;
+  let stripped = false;
+  if (strip && text.includes('.')) {
+    /* salts and mixtures: keep the largest component, which is what the
+       endpoint was almost certainly measured on */
+    const parts = text.split('.');
+    const best = parts.reduce((a, b) => (heavyish(b) >= heavyish(a) ? b : a));
+    stripped = best !== text;
+    text = best;
+  }
+  let mol = null;
+  try {
+    mol = RDKit.get_mol(text);
+    if (!mol || !mol.is_valid()) return null;
+    return {
+      smiles: mol.get_smiles(),
+      props: Chem.cheapProperties(mol, qedCtx),
+      fp: fpOf(mol),
+      stripped,
+    };
+  } catch (err) {
+    return null;
+  } finally {
+    if (mol) mol.delete();
+  }
+}
+
+/* A rough heavy-atom count straight off the SMILES, good enough to pick the
+   largest fragment without parsing every component. */
+function heavyish(smiles) {
+  return (smiles.match(/\[[^\]]*\]|Cl|Br|[BCNOSPFIbcnosp]/g) || []).length;
+}
+
 function scoreSmiles(smiles) {
   let mol = null;
   try {
@@ -208,7 +257,13 @@ function scoreSmiles(smiles) {
     const fp = fpOf(mol);
     if (queryFp) props.sim2d = tanimoto(fp, queryFp);
     if (startFps.length) props.novelty = 1 - maxSimilarity(fp, startFps);
-    return { smiles, props, fp };
+    let outside = null;
+    if (models.length) {
+      const pred = Train.predictAll(models, props, fp);
+      Object.assign(props, pred.props);
+      if (pred.outside.length) outside = pred.outside;
+    }
+    return { smiles, props, fp, outside };
   } catch (err) {
     return null;
   } finally {
@@ -376,6 +431,7 @@ async function run(msg) {
       rank: c.rank,
       sd: c.sd,
       tier: c.tier,
+      outside: c.outside || null,
       molblock: c.molblock,
       points: c.points,
     })),
@@ -432,6 +488,34 @@ self.onmessage = async (event) => {
         const cands = msg.candidates.map((c) => applyModel(c));
         const ranked = Objectives.rankAll(cands, job.profile, job.model);
         self.postMessage({ type: 'rescored', results: ranked });
+        break;
+      }
+      case 'models':
+        setModels(msg.models);
+        self.postMessage({ type: 'models', n: models.length });
+        break;
+      case 'predict': {
+        /* score molecules that are already in hand with the models that are
+           switched on — used after a model is trained, so the hits on screen
+           pick up the new column without another design run */
+        const out = msg.candidates.map((c) => {
+          const parsed = featurise(c.smiles, false);
+          if (!parsed) return { smiles: c.smiles, props: {} };
+          const pred = Train.predictAll(models, parsed.props, parsed.fp);
+          return { smiles: c.smiles, props: pred.props, outside: pred.outside.length ? pred.outside : null };
+        });
+        self.postMessage({ type: 'predicted', results: out });
+        break;
+      }
+      case 'train': {
+        const result = Train.run(msg.job, {
+          featurise,
+          progress: (stage, frac) => self.postMessage({ type: 'train-progress', stage, frac }),
+        });
+        setModels(models.filter((m) => m.name !== result.model.name).concat([
+          Object.assign({}, result.model, { on: true }),
+        ]));
+        self.postMessage({ type: 'trained', model: result.model, report: result.report });
         break;
       }
       case 'run':

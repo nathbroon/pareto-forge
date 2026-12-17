@@ -65,7 +65,12 @@ const Viewers = (() => {
     strip = stripEl;
     hooks = handlers || {};
     let saved = 'grid';
-    try { saved = localStorage.getItem('pareto-forge-layout') || 'grid'; } catch (err) { /* fine */ }
+    try { saved = localStorage.getItem('edgeworth-layout') || 'grid'; } catch (err) { /* fine */ }
+    Windows.register(dock, {
+      child: '.panel',
+      handle: '.phead',
+      onChange: () => { if (hooks.onGeometry) hooks.onGeometry(); resizeAll(); },
+    });
     setLayout(saved);
   }
 
@@ -77,11 +82,13 @@ const Viewers = (() => {
   function setLayout(mode) {
     layout = mode;
     dock.className = `dock ${mode}`;
-    try { localStorage.setItem('pareto-forge-layout', mode); } catch (err) { /* fine */ }
+    try { localStorage.setItem('edgeworth-layout', mode); } catch (err) { /* fine */ }
+    Windows.sync(dock);
     if (mode === 'tabs' && (!active || !panels.includes(active))) active = panels[0] || null;
     panels.forEach((p) => {
       p.el.classList.toggle('hidden', mode === 'tabs' && p !== active);
     });
+    Windows.sync(dock);
     renderStrip();
     resizeAll();
     if (hooks.onLayout) hooks.onLayout(mode);
@@ -147,7 +154,7 @@ const Viewers = (() => {
         <span class="pspace"></span>
         <button class="pbtn" data-act="add" title="Add structures to this panel">add</button>
         <button class="pbtn" data-act="style" title="Drawing style">sticks</button>
-        <button class="pbtn" data-act="hs" title="Show hydrogens">H</button>
+        <button class="pbtn pico" data-act="hs" title="Show hydrogens">H</button>
         <button class="pbtn" data-act="feat" title="Show the pharmacophore features">pharm</button>
         <button class="pbtn" data-act="fit" title="Fit the view to what is shown">fit</button>
         <button class="pbtn" data-act="left" title="Move this panel earlier">◀</button>
@@ -158,6 +165,10 @@ const Viewers = (() => {
       <div class="pbody"></div>
       <div class="pnote"></div>
       <div class="plist"></div>`;
+    UI.iconifyButtons(el, {
+      add: 'plus', style: 'sticks', feat: 'pharm', fit: 'fit',
+      left: 'prev', right: 'next', pop: 'undock', close: 'close',
+    });
     dock.appendChild(el);
     panel.el = el;
     el.addEventListener('pointerdown', () => focus(panel));
@@ -168,7 +179,10 @@ const Viewers = (() => {
     act('style', (e) => {
       const order = ['stick', 'line', 'sphere'];
       panel.style = order[(order.indexOf(panel.style) + 1) % order.length];
-      e.target.textContent = { stick: 'sticks', line: 'lines', sphere: 'spheres' }[panel.style];
+      const look = { stick: ['sticks', 'Drawing style: sticks'],
+        line: ['lines', 'Drawing style: lines'],
+        sphere: ['spheres', 'Drawing style: spheres'] }[panel.style];
+      UI.setButtonIcon(e.currentTarget, look[0], look[1]);
       draw(panel);
     });
     act('hs', (e) => {
@@ -446,7 +460,7 @@ const Viewers = (() => {
      its own. Its contents go across by postMessage: nothing is serialised into
      a URL, and the window closes with the page that opened it. */
   function undock(panel) {
-    const w = window.open('viewer-window.html', `pareto-forge-${panel.id}`,
+    const w = window.open('viewer-window.html', `edgeworth-${panel.id}`,
       'width=760,height=680,menubar=no,toolbar=no,location=no,status=no');
     if (!w) {
       if (hooks.onBlocked) hooks.onBlocked();
@@ -526,8 +540,23 @@ const Viewers = (() => {
     });
   }
 
+  /* Enough to rebuild the panels when a bench is reopened: what each one is,
+     how it is drawn, and which structures it was showing. The geometry itself
+     comes back from the hits, so nothing is duplicated here. */
+  function describe() {
+    return panels.filter((p) => !p.popup).map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      style: p.style,
+      showHs: p.showHs,
+      showFeat: p.showFeat,
+      items: p.items.map((i) => ({ key: i.key, role: i.role, label: i.label })),
+    }));
+  }
+
   return {
     init,
+    describe,
     open: openPanel,
     add,
     removeItem,
