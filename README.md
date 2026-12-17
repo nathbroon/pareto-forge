@@ -97,7 +97,13 @@ the middle, hits below, each resizable by the handle between them.
 
 **Views** are charts you add as you need them — scatter, histogram, box and
 whisker, and the profile as parallel coordinates — arranged as a grid, rows or
-columns. They share one selection: drag a box on the scatter and the same
+columns. Any of them can be **coloured** by any property, by the score or by
+Pareto front: a continuous property is cut into five bands and a legend says
+what the colours mean, a histogram stacks its bins by those bands, and a box
+takes the colour of the band most of its members are in. A box panel can hold
+**several properties at once** — MW and cLogP side by side — plotted as
+desirability or standardised so they share one axis, and split by front, by
+filter or by score quartile if you want both at once. They share one selection: drag a box on the scatter and the same
 molecules light up in the histogram, in the box plot, in the profile lines and
 in the table. Click a histogram bin or a box to take that group, hold Cmd or
 Ctrl to add to what is already picked, and use *Keep only these* to narrow every

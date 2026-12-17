@@ -261,16 +261,26 @@ export function parsePDBQT(text) {
   return models;
 }
 
+/* AutoDock types are not element symbols: A is aromatic carbon, NA an
+   acceptor nitrogen, HD a polar hydrogen, and the halogens come through in
+   upper case. Getting this wrong draws a molecule made mostly of carbon,
+   which is how a docked pose ends up looking like a benzene ring. */
+const AD_ELEMENT = {
+  A: 'C', C: 'C', CA: 'C',
+  N: 'N', NA: 'N', NS: 'N',
+  O: 'O', OA: 'O', OS: 'O',
+  S: 'S', SA: 'S',
+  H: 'H', HD: 'H', HS: 'H',
+  F: 'F', CL: 'Cl', BR: 'Br', I: 'I',
+  P: 'P', SI: 'Si', B: 'B', FE: 'Fe', ZN: 'Zn', MG: 'Mg', MN: 'Mn', CU: 'Cu', CA2: 'Ca',
+};
+
 export function adTypeToElement(t) {
-  switch (t) {
-    case 'A': return 'C';
-    case 'C': return 'C';
-    case 'NA': case 'NS': case 'N': return 'N';
-    case 'OA': case 'OS': case 'O': return 'O';
-    case 'SA': case 'S': return 'S';
-    case 'HD': case 'H': return 'H';
-    default: return (t[0] || 'C');
-  }
+  const key = (t || '').toUpperCase();
+  if (AD_ELEMENT[key]) return AD_ELEMENT[key];
+  /* an unknown two-letter type is most likely an element written in caps */
+  if (key.length === 2) return key[0] + key[1].toLowerCase();
+  return key[0] || 'C';
 }
 
 const HBOND_ACCEPTOR = new Set(['OA', 'NA', 'SA', 'OS', 'NS']);

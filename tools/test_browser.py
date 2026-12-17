@@ -217,6 +217,38 @@ def main():
               page.eval_on_selector_all('.panel', 'e => e.length') == 0
               and page.eval_on_selector('#dockwrap', 'e => e.classList.contains("collapsed")'))
 
+        print('\ndocked poses come back as something a viewer can draw')
+        sample = ('MODEL 1\n'
+                  'REMARK VINA RESULT:    -9.4      0.000      0.000\n'
+                  'ATOM      1  C   LIG X 900      11.000  12.000  13.000  1.00  0.00     0.016 A \n'
+                  'ATOM      2  N   LIG X 900      13.100  13.200  13.000  1.00  0.00    -0.300 NA\n'
+                  'ATOM      3  O   LIG X 900      12.400  14.400  13.000  1.00  0.00    -0.300 OA\n'
+                  'ATOM      4  CL  LIG X 900      10.300  13.200  13.000  1.00  0.00    -0.100 Cl\n'
+                  'ENDMDL\n')
+        pose = page.evaluate("""async (txt) => {
+            const pdb = await import('./js/pdb.js');
+            const models = pdb.parsePDBQT(txt);
+            const block = pdb.pdbqtAtomsToPDB(models[0].atoms, 'LIG', 'X', 900);
+            const elems = block.split('\\n')
+              .filter((l) => l.startsWith('HETATM') || l.startsWith('ATOM'))
+              .map((l) => l.slice(76, 78).trim());
+            const host = document.createElement('div');
+            host.style.cssText = 'width:300px;height:220px;position:fixed;left:-9999px;top:0';
+            document.body.appendChild(host);
+            const v = $3Dmol.createViewer(host, {backgroundColor: '#000'});
+            const m = v.addModel(block, 'pdb');
+            v.setStyle({}, {stick: {}});
+            v.zoomTo();
+            v.render();
+            const drawn = m.selectedAtoms({}).length;
+            host.remove();
+            return {score: models[0].score, elems, drawn};
+        }""", sample)
+        check('the pose keeps its affinity', abs(pose['score'] + 9.4) < 0.01, pose['score'])
+        check('AutoDock types become real elements',
+              pose['elems'] == ['C', 'N', 'O', 'Cl'], pose['elems'])
+        check('the viewer draws every atom of it', pose['drawn'] == 4, pose['drawn'])
+
         print('\nviews: charts that share one selection')
         page.click('#btnChartHist')
         page.click('#btnChartBox')
@@ -253,9 +285,42 @@ def main():
         check('the selection can be cleared',
               page.eval_on_selector('#selInfo', 'e => e.textContent') == '')
 
+        print('\ncolour and several properties in one chart')
+        page.evaluate("() => { const c = Charts.list()[0]; c.colour = 'front';"
+                      " Charts.redrawAll(); }")
+        page.wait_for_timeout(600)
+        check('a chart can be coloured by a property or the front',
+              page.evaluate("() => Charts.list()[0].colour") == 'front')
+        page.click('#btnChartBox')
+        page.wait_for_timeout(1200)
+        page.click('.chart:last-child .pbtn.props')
+        page.wait_for_timeout(400)
+        page.evaluate("""() => {
+            const rows = [...document.querySelectorAll('.chartmenu .menuitem')];
+            const want = rows.find((r) => r.textContent.includes('Molecular weight'));
+            want.querySelector('input').click();
+        }""")
+        page.wait_for_timeout(900)
+        label = page.eval_on_selector('.chart:last-child .pbtn.props', 'e => e.textContent')
+        boxes = page.evaluate("() => { const list = Charts.list();"
+                              " return list[list.length - 1].scales.groups.length; }")
+        check('two properties share one box panel', ',' in label and boxes >= 2,
+              f'{label} / {boxes} boxes')
+        page.evaluate("() => { const m = document.querySelector('.chartmenu');"
+                      " if (m) m.remove(); }")
+
         print('\nzooming')
-        page.mouse.move(box['x'] + box['w'] / 2, box['y'] + box['h'] / 2)
-        page.mouse.wheel(0, -240)
+        # the dock has grown since the earlier drag and the scatter may have
+        # scrolled, so the wheel is sent to its canvas rather than to a screen
+        # position that might now belong to another chart
+        page.evaluate("""() => {
+            const cv = document.querySelector('.chart canvas');
+            const r = cv.getBoundingClientRect();
+            cv.dispatchEvent(new WheelEvent('wheel', {
+                deltaY: -240, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+                bubbles: true, cancelable: true,
+            }));
+        }""")
         page.wait_for_timeout(500)
         check('the wheel zooms a scatter',
               page.evaluate("() => Charts.list()[0].view") is not None)

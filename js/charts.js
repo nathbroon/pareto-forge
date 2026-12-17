@@ -17,10 +17,15 @@
 
 const CHART_TYPES = {
   scatter: { label: 'Scatter', axes: ['x', 'y', 'colour'] },
-  histogram: { label: 'Histogram', axes: ['x'] },
-  box: { label: 'Box and whisker', axes: ['x', 'split'] },
-  parallel: { label: 'Profile', axes: [] },
+  histogram: { label: 'Histogram', axes: ['x', 'colour'] },
+  box: { label: 'Box and whisker', axes: ['props', 'split', 'scale', 'colour'] },
+  parallel: { label: 'Profile', axes: ['colour'] },
 };
+
+/* Bands for a continuous colouring, and the palette a categorical one uses. */
+const BAND_COLOURS = ['#4f7fd8', '#45c8bf', '#6fcf88', '#e0a33c', '#e2695f'];
+const CATEGORY_COLOURS = ['#e0a33c', '#9b8cf0', '#45c8bf', '#6fcf88', '#e2695f',
+  '#5a8dde', '#d2569f', '#c3b53f'];
 
 const Charts = (() => {
   const charts = [];
@@ -91,6 +96,8 @@ const Charts = (() => {
       y: 'clogp',
       colour: 'score',
       split: 'none',
+      props: null,          // a box chart can show several properties at once
+      scale: 'desirability',
       bins: 24,
       view: null,
       brush: null,
@@ -195,11 +202,76 @@ const Charts = (() => {
       sel('colour', chart.colour, [['none', 'no colour']]);
     } else if (chart.type === 'histogram') {
       sel('x', chart.x);
+      sel('colour', chart.colour, [['none', 'one colour']]);
     } else if (chart.type === 'box') {
-      sel('x', chart.x);
+      propsButton(chart, host);
+      const scaleSel = document.createElement('select');
+      scaleSel.className = 'caxis';
+      [['desirability', 'as desirability'], ['z', 'standardised'], ['raw', 'raw values']]
+        .forEach(([v, l]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = l;
+          scaleSel.appendChild(o);
+        });
+      scaleSel.value = chart.scale;
+      scaleSel.title = 'How several properties are put on one axis';
+      scaleSel.onchange = () => { chart.scale = scaleSel.value; draw(chart); };
+      host.appendChild(scaleSel);
       sel('split', chart.split, [['none', 'all together'], ['front', 'by Pareto front'],
         ['feasible', 'by filters'], ['quartile', 'by score quartile']]);
+      sel('colour', chart.colour, [['none', 'one colour']]);
+    } else {
+      sel('colour', chart.colour, [['none', 'one colour']]);
     }
+  }
+
+  /** A box chart can hold several properties side by side - MW and cLogP in
+   *  one panel - so its property picker is a list of tick boxes. */
+  function propsButton(chart, host) {
+    const chosen = chart.props && chart.props.length ? chart.props : [chart.x];
+    const btn = document.createElement('button');
+    btn.className = 'pbtn props';
+    btn.textContent = `${chosen.map(shortOf).join(', ')} ▾`;
+    btn.title = 'Which properties to show';
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const old = document.querySelector('.chartmenu');
+      if (old) old.remove();
+      const menu = document.createElement('div');
+      menu.className = 'menu chartmenu';
+      keys().forEach((k) => {
+        const row = document.createElement('label');
+        row.className = 'menuitem check';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = chosen.includes(k);
+        cb.onchange = () => {
+          const set = new Set(chart.props && chart.props.length ? chart.props : [chart.x]);
+          if (cb.checked) set.add(k); else set.delete(k);
+          chart.props = [...set];
+          if (!chart.props.length) chart.props = [k];
+          chart.x = chart.props[0];
+          btn.textContent = `${chart.props.map(shortOf).join(', ')} ▾`;
+          draw(chart);
+        };
+        row.append(cb, document.createTextNode(` ${labelOf(k)}`));
+        menu.appendChild(row);
+      });
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      menu.style.left = `${Math.min(window.innerWidth - 250, r.left)}px`;
+      menu.style.top = `${r.bottom + 4}px`;
+      setTimeout(() => {
+        const away = (ev) => {
+          if (!menu.contains(ev.target)) {
+            menu.remove();
+            document.removeEventListener('pointerdown', away);
+          }
+        };
+        document.addEventListener('pointerdown', away);
+      }, 0);
+    };
+    host.appendChild(btn);
   }
 
   function move(chart, by) {
@@ -292,6 +364,85 @@ const Charts = (() => {
       : 'no candidates yet';
   }
 
+  function quantile(sorted, q) {
+    if (!sorted.length) return NaN;
+    const pos = (sorted.length - 1) * q;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    return sorted[base + 1] !== undefined
+      ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
+  }
+
+  /* A colouring is either categorical (the Pareto front, pass or fail) or
+     continuous (any property, or the score), in which case it is cut into five
+     bands so a legend can show what the colours mean. */
+  function colouring(chart, all) {
+    const key = chart.colour;
+    if (!key || key === 'none') return null;
+    if (key === 'front') {
+      const fronts = [...new Set(all.map((c) => (c.front || 0)))].sort((a, b) => a - b).slice(0, 8);
+      return {
+        kind: 'category',
+        label: 'Pareto front',
+        bands: fronts.map((f, i) => ({
+          name: `front ${f + 1}`,
+          hex: CATEGORY_COLOURS[i % CATEGORY_COLOURS.length],
+          test: (c) => (c.front || 0) === f,
+        })),
+      };
+    }
+    const vals = all.map((c) => valueOf(c, key)).filter(Number.isFinite).sort((a, b) => a - b);
+    if (!vals.length) return null;
+    const cuts = [0.2, 0.4, 0.6, 0.8].map((q) => quantile(vals, q));
+    const edges = [vals[0], ...cuts, vals[vals.length - 1]];
+    const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0)
+      : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+    return {
+      kind: 'scale',
+      label: labelOf(key),
+      bands: BAND_COLOURS.map((hex, i) => ({
+        name: `${fmt(edges[i])}–${fmt(edges[i + 1])}`,
+        hex,
+        test: (c) => {
+          const v = valueOf(c, key);
+          if (!Number.isFinite(v)) return false;
+          if (i === BAND_COLOURS.length - 1) return v >= edges[i];
+          return v >= edges[i] && v < edges[i + 1];
+        },
+      })),
+    };
+  }
+
+  function bandOf(colouring_, c) {
+    if (!colouring_) return null;
+    return colouring_.bands.find((b) => b.test(c)) || null;
+  }
+
+  function drawLegend(g, w, h, colouring_, pad) {
+    if (!colouring_) return;
+    const lines = colouring_.bands;
+    const boxW = 112;
+    const x = w - pad.r - boxW;
+    const y = pad.t + 2;
+    g.fillStyle = css('--glass');
+    g.strokeStyle = css('--line');
+    g.lineWidth = 1;
+    g.beginPath();
+    g.rect(x, y, boxW, 14 + lines.length * 12);
+    g.fill();
+    g.stroke();
+    g.font = '9.5px system-ui';
+    g.textAlign = 'left';
+    g.fillStyle = css('--ink2');
+    g.fillText(colouring_.label.slice(0, 18), x + 6, y + 11);
+    lines.forEach((b, i) => {
+      g.fillStyle = b.hex;
+      g.fillRect(x + 6, y + 16 + i * 12, 8, 8);
+      g.fillStyle = css('--dim');
+      g.fillText(b.name, x + 18, y + 23 + i * 12);
+    });
+  }
+
   function colourFor(chart, c) {
     const key = chart.colour;
     if (key === 'none') return css('--accent');
@@ -330,8 +481,8 @@ const Charts = (() => {
     else drawParallel(chart, g, w, h, all);
   }
 
-  function scatterScales(chart, w, h, pts) {
-    const pad = { l: 58, r: 16, t: 14, b: 40 };
+  function scatterScales(chart, w, h, pts, padRight) {
+    const pad = { l: 58, r: padRight || 16, t: 14, b: 40 };
     let xlo; let xhi; let ylo; let yhi;
     if (chart.view) {
       ({ xlo, xhi, ylo, yhi } = chart.view);
@@ -357,7 +508,8 @@ const Charts = (() => {
     const pts = all.filter((c) => Number.isFinite(valueOf(c, chart.x))
       && Number.isFinite(valueOf(c, chart.y)));
     if (!pts.length) { countLine(chart, 0, all.length); return; }
-    const sc = scatterScales(chart, w, h, pts);
+    const col = colouring(chart, all);
+    const sc = scatterScales(chart, w, h, pts, col ? 136 : 16);
     chart.scales = sc;
     const sel = selection();
 
@@ -384,6 +536,11 @@ const Charts = (() => {
     axesFrame(g, w, h, sc.pad, sc.xlo, sc.xhi, sc.ylo, sc.yhi,
       labelOf(chart.x), labelOf(chart.y));
 
+    const hexFor = (c) => {
+      if (!c.ok) return css('--muted-dot');
+      const band = bandOf(col, c);
+      return band ? band.hex : css('--accent');
+    };
     let shown = 0;
     const selected = [];
     pts.forEach((c) => {
@@ -394,7 +551,7 @@ const Charts = (() => {
       if (sel.has(c.smiles)) { selected.push([x, y, c]); return; }
       g.beginPath();
       g.arc(x, y, 2.6, 0, Math.PI * 2);
-      g.fillStyle = c.ok ? colourFor(chart, c) : css('--muted-dot');
+      g.fillStyle = hexFor(c);
       g.globalAlpha = sel.size ? 0.3 : 1;
       g.fill();
       g.globalAlpha = 1;
@@ -402,12 +559,13 @@ const Charts = (() => {
     selected.forEach(([x, y, c]) => {
       g.beginPath();
       g.arc(x, y, 4.6, 0, Math.PI * 2);
-      g.fillStyle = colourFor(chart, c);
+      g.fillStyle = hexFor(c);
       g.fill();
       g.strokeStyle = css('--ink');
       g.lineWidth = 1.2;
       g.stroke();
     });
+    drawLegend(g, w, h, col, sc.pad);
     if (chart.drag && chart.drag.mode) {
       const d = chart.drag;
       g.strokeStyle = css('--accent');
@@ -450,7 +608,8 @@ const Charts = (() => {
   function drawHistogram(chart, g, w, h, all) {
     const b = binsFor(chart, all);
     if (!b) { countLine(chart, 0, all.length); return; }
-    const pad = { l: 58, r: 16, t: 14, b: 40 };
+    const col = colouring(chart, all);
+    const pad = { l: 58, r: col ? 136 : 16, t: 14, b: 40 };
     const top = Math.max(1, Math.max(...b.counts));
     const sx = (v) => pad.l + ((v - b.lo) / (b.hi - b.lo || 1)) * (w - pad.l - pad.r);
     const sy = (v) => h - pad.b - (v / top) * (h - pad.t - pad.b);
@@ -472,30 +631,38 @@ const Charts = (() => {
     b.counts.forEach((count, i) => {
       if (!count) return;
       const x = pad.l + i * bw;
-      g.fillStyle = selection().size ? css('--muted-dot') : css('--accent');
-      g.globalAlpha = selection().size ? 0.55 : 0.85;
-      g.fillRect(x + 0.5, sy(count), Math.max(1, bw - 1), h - pad.b - sy(count));
-      g.globalAlpha = 1;
+      if (col) {
+        /* stacked by colour band, so the make-up of each bin is visible */
+        let base = 0;
+        col.bands.forEach((band) => {
+          const n = b.members[i].filter((c) => band.test(c)).length;
+          if (!n) return;
+          g.fillStyle = band.hex;
+          g.globalAlpha = selection().size ? 0.4 : 0.9;
+          g.fillRect(x + 0.5, sy(base + n), Math.max(1, bw - 1), sy(base) - sy(base + n));
+          g.globalAlpha = 1;
+          base += n;
+        });
+      } else {
+        g.fillStyle = selection().size ? css('--muted-dot') : css('--accent');
+        g.globalAlpha = selection().size ? 0.55 : 0.85;
+        g.fillRect(x + 0.5, sy(count), Math.max(1, bw - 1), h - pad.b - sy(count));
+        g.globalAlpha = 1;
+      }
       if (b.selCounts[i]) {
-        g.fillStyle = css('--accent');
+        g.fillStyle = css('--ink');
+        g.globalAlpha = 0.75;
         g.fillRect(x + 0.5, sy(b.selCounts[i]), Math.max(1, bw - 1), h - pad.b - sy(b.selCounts[i]));
+        g.globalAlpha = 1;
       }
     });
+    drawLegend(g, w, h, col, pad);
     if (chart.drag && chart.drag.mode) {
       const d = chart.drag;
       g.fillStyle = '#e0a33c22';
       g.fillRect(Math.min(d.x0, d.x1), pad.t, Math.abs(d.x1 - d.x0), h - pad.t - pad.b);
     }
     countLine(chart, b.counts.reduce((a, c) => a + c, 0), all.length);
-  }
-
-  function quantile(sorted, q) {
-    if (!sorted.length) return NaN;
-    const pos = (sorted.length - 1) * q;
-    const base = Math.floor(pos);
-    const rest = pos - base;
-    return sorted[base + 1] !== undefined
-      ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
   }
 
   function groupsFor(chart, all) {
@@ -523,40 +690,96 @@ const Charts = (() => {
       .slice(0, 8);
   }
 
-  function drawBox(chart, g, w, h, all) {
+  /** The value a box chart plots: a property as it stands, as its desirability,
+   *  or standardised, so several properties can share one axis. */
+  function boxValue(chart, key, c, stats) {
+    const v = valueOf(c, key);
+    if (!Number.isFinite(v)) return NaN;
+    if (chart.scale === 'desirability') return Objectives.desirability(v, specOf(key));
+    if (chart.scale === 'z') {
+      const st = stats[key];
+      return st && st.sd ? (v - st.mean) / st.sd : 0;
+    }
+    return v;
+  }
+
+  function boxSeries(chart, all) {
+    const props = (chart.props && chart.props.length) ? chart.props : [chart.x];
     const groups = groupsFor(chart, all);
-    const pad = { l: 58, r: 16, t: 14, b: 54 };
-    const vals = all.map((c) => valueOf(c, chart.x)).filter(Number.isFinite);
-    if (!vals.length || !groups.length) { countLine(chart, 0, all.length); return; }
-    let lo = Math.min(...vals);
-    let hi = Math.max(...vals);
+    const stats = {};
+    props.forEach((key) => {
+      const vals = all.map((c) => valueOf(c, key)).filter(Number.isFinite);
+      const mean = vals.reduce((a, b) => a + b, 0) / (vals.length || 1);
+      const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / (vals.length || 1));
+      stats[key] = { mean, sd };
+    });
+    const series = [];
+    props.forEach((key) => {
+      groups.forEach(([gname, members]) => {
+        const name = props.length > 1
+          ? (groups.length > 1 ? `${shortOf(key)} · ${gname}` : shortOf(key))
+          : gname;
+        series.push({
+          key,
+          name,
+          members,
+          values: members.map((c) => boxValue(chart, key, c, stats))
+            .filter(Number.isFinite).sort((a, b) => a - b),
+        });
+      });
+    });
+    return series.filter((x) => x.values.length).slice(0, 12);
+  }
+
+  function drawBox(chart, g, w, h, all) {
+    const series = boxSeries(chart, all);
+    const col = colouring(chart, all);
+    const pad = { l: 58, r: col ? 136 : 16, t: 14, b: 56 };
+    if (!series.length) { countLine(chart, 0, all.length); return; }
+    const every = series.flatMap((x) => x.values);
+    let lo = Math.min(...every);
+    let hi = Math.max(...every);
     const padv = (hi - lo) * 0.08 || 1;
     lo -= padv; hi += padv;
     const sy = (v) => h - pad.b - ((v - lo) / (hi - lo || 1)) * (h - pad.t - pad.b);
-    axesFrame(g, w, h, pad, 0, 1, lo, hi, '', labelOf(chart.x));
-    /* the x axis is categorical here, so its numeric ticks are painted over */
-    g.fillStyle = css('--bg');
-    g.fillRect(pad.l, h - pad.b + 4, w - pad.l - pad.r, 20);
+    const props = (chart.props && chart.props.length) ? chart.props : [chart.x];
+    const yLabel = chart.scale === 'desirability' ? 'desirability'
+      : chart.scale === 'z' ? 'standardised'
+        : (props.length === 1 ? labelOf(props[0]) : 'value');
+    axesFrame(g, w, h, pad, 0, 1, lo, hi, '', yLabel);
+    /* the x axis is categorical, so its numeric ticks are painted over */
+    g.fillStyle = css('--card');
+    g.fillRect(pad.l + 1, h - pad.b + 4, w - pad.l - pad.r, 18);
 
-    const band = (w - pad.l - pad.r) / groups.length;
+    const band = (w - pad.l - pad.r) / series.length;
     const sel = selection();
-    chart.scales = { pad, band, groups, sy };
-    groups.forEach(([name, members], i) => {
+    chart.scales = { pad, band, groups: series.map((x) => [x.name, x.members]), sy };
+
+    series.forEach((ser, i) => {
       const xs = pad.l + band * (i + 0.5);
-      const sorted = members.map((c) => valueOf(c, chart.x))
-        .filter(Number.isFinite).sort((a, b) => a - b);
-      if (!sorted.length) return;
+      const sorted = ser.values;
       const q1 = quantile(sorted, 0.25);
       const med = quantile(sorted, 0.5);
       const q3 = quantile(sorted, 0.75);
       const iqr = q3 - q1;
       const loWhisk = Math.max(sorted[0], q1 - 1.5 * iqr);
       const hiWhisk = Math.min(sorted[sorted.length - 1], q3 + 1.5 * iqr);
-      const bw = Math.min(64, band * 0.5);
-      const anySelected = members.some((c) => sel.has(c.smiles));
-      g.strokeStyle = anySelected ? css('--accent') : css('--line2');
-      g.fillStyle = anySelected ? '#e0a33c33' : css('--card2');
-      g.lineWidth = anySelected ? 1.6 : 1;
+      const bw = Math.min(58, band * 0.55);
+      const anySelected = ser.members.some((c) => sel.has(c.smiles));
+      /* a box takes the colour of whichever band most of its members are in */
+      let hex = css('--accent');
+      if (col) {
+        const tally = new Map();
+        ser.members.forEach((c) => {
+          const b = bandOf(col, c);
+          if (b) tally.set(b.hex, (tally.get(b.hex) || 0) + 1);
+        });
+        const top = [...tally.entries()].sort((a, b) => b[1] - a[1])[0];
+        if (top) [hex] = top;
+      }
+      g.strokeStyle = anySelected ? css('--ink') : hex;
+      g.fillStyle = `${hex}33`;
+      g.lineWidth = anySelected ? 1.8 : 1.2;
       g.beginPath();
       g.moveTo(xs, sy(loWhisk));
       g.lineTo(xs, sy(q1));
@@ -574,24 +797,29 @@ const Charts = (() => {
       g.beginPath();
       g.moveTo(xs - bw / 2, sy(med));
       g.lineTo(xs + bw / 2, sy(med));
-      g.strokeStyle = css('--accent');
-      g.lineWidth = 2;
+      g.strokeStyle = hex;
+      g.lineWidth = 2.2;
       g.stroke();
-      /* outliers, and anything selected, as points */
-      sorted.forEach((v) => {
+      /* outliers, spread sideways by their position in the list so the dots
+         do not stack into a line */
+      sorted.forEach((v, k) => {
         if (v >= loWhisk && v <= hiWhisk) return;
+        const jitter = (((k * 37) % 13) / 13 - 0.5) * bw * 0.7;
         g.beginPath();
-        g.arc(xs + (Math.random() - 0.5) * bw * 0.6, sy(v), 1.8, 0, Math.PI * 2);
+        g.arc(xs + jitter, sy(v), 1.7, 0, Math.PI * 2);
         g.fillStyle = css('--dim');
+        g.globalAlpha = 0.75;
         g.fill();
+        g.globalAlpha = 1;
       });
-      g.fillStyle = anySelected ? css('--accent') : css('--ink2');
-      g.font = '11px system-ui';
+      g.fillStyle = anySelected ? css('--ink') : css('--ink2');
+      g.font = '10.5px system-ui';
       g.textAlign = 'center';
-      g.fillText(name, xs, h - pad.b + 18);
+      g.fillText(ser.name.slice(0, 18), xs, h - pad.b + 18);
       g.fillStyle = css('--dim');
-      g.fillText(`n=${members.length}`, xs, h - pad.b + 32);
+      g.fillText(`n=${ser.members.length}`, xs, h - pad.b + 31);
     });
+    drawLegend(g, w, h, col, pad);
     countLine(chart, all.length, all.length);
   }
 
@@ -605,7 +833,8 @@ const Charts = (() => {
       countLine(chart, 0, all.length);
       return;
     }
-    const pad = { l: 40, r: 26, t: 20, b: 44 };
+    const col = colouring(chart, all);
+    const pad = { l: 40, r: col ? 146 : 26, t: 20, b: 44 };
     const n = specs.length;
     const ax = (i) => pad.l + (i * (w - pad.l - pad.r)) / Math.max(1, n - 1);
     const y = (d) => h - pad.b - d * (h - pad.t - pad.b);
@@ -628,12 +857,13 @@ const Charts = (() => {
         const px = ax(i); const py = y(d);
         if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
       });
-      const t = Math.max(0, Math.min(1, c.score));
       if (isSel) {
-        g.strokeStyle = css('--accent');
+        g.strokeStyle = css('--ink');
         g.lineWidth = 2;
       } else {
-        g.strokeStyle = `hsla(${Math.round(20 + t * 130)} 70% 50% / ${sel.size ? 0.1 : 0.3})`;
+        const band = bandOf(col, c);
+        const hex = band ? band.hex : css('--accent');
+        g.strokeStyle = hex + (sel.size ? '22' : '55');
         g.lineWidth = 1;
       }
       g.stroke();
@@ -653,6 +883,7 @@ const Charts = (() => {
     g.textAlign = 'left';
     g.fillText('desirability 1', 6, pad.t + 4);
     g.fillText('0', 6, h - pad.b);
+    drawLegend(g, w, h, col, pad);
     countLine(chart, rows.length, all.length);
   }
 

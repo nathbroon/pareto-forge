@@ -1396,7 +1396,7 @@ function showInWindow(kind, c) {
       label: `#${c.rank}`,
       sub: `dock ${fmt(c.props.dock, 2)}`,
       data: c.dockPose,
-      format: 'pdbqt',
+      format: 'pdb',
     });
     return;
   }
@@ -1627,7 +1627,7 @@ async function dockOne(c, win) {
       label: `#${c.rank}`,
       sub: `dock ${fmt(c.props.dock, 2)}`,
       data: c.dockPose,
-      format: 'pdbqt',
+      format: 'pdb',
     });
     renderTable();
   }
@@ -1647,6 +1647,7 @@ async function runDocking(targets) {
   $('#dockLine').hidden = false;
   const prep = await import('./prep.js');
   const dockMod = await import('./dock.js');
+  const pdb = await import('./pdb.js');
   for (let i = 0; i < targets.length && S.docking; i += 1) {
     const c = targets[i];
     $('#dockLine').textContent = `docking ${i + 1} of ${targets.length}…`;
@@ -1665,15 +1666,22 @@ async function runDocking(targets) {
       });
       dockCancel = job.cancel;
       const res = await job.promise;
-      /* the best mode's affinity is the first REMARK line of the output */
-      const hit = (res && res.pdbqt ? res.pdbqt : '')
-        .match(/REMARK VINA RESULT:\s*(-?\d+\.?\d*)/);
-      const score = hit ? Number(hit[1]) : dockMod.parseScoreOnly((res && res.stdout) || '');
+      /* Vina writes a multi-model PDBQT with AutoDock atom types. Handing that
+         straight to the viewer draws nonsense - the types are not elements -
+         so the best mode is parsed out and written as a plain PDB block, which
+         is what Dock Lens does with the same files. */
+      const models = res && res.pdbqt ? pdb.parsePDBQT(res.pdbqt) : [];
+      const best = models[0];
+      const score = best && Number.isFinite(best.score) ? best.score
+        : dockMod.parseScoreOnly((res && res.stdout) || '');
       if (score !== null && Number.isFinite(score)) {
         c.props.dock = score;
         if (c.props.heavy) c.props.le = -score / c.props.heavy;
       }
-      if (res && res.pdbqt) c.dockPose = res.pdbqt;
+      if (best) {
+        c.dockPose = pdb.pdbqtAtomsToPDB(best.atoms, 'LIG', 'X', 900);
+        c.dockModes = models.map((m) => m.score).filter(Number.isFinite);
+      }
     } catch (err) {
       if (err && err.cancelled) break;
       $('#dockLine').textContent = `docking failed: ${err.message || err}`;
