@@ -192,6 +192,7 @@ function buildChrome(a) {
         { sep: true },
         { head: true, label: 'Profile' },
         { label: 'Add a property…', icon: 'plus', run: a.addProperty },
+        { label: 'Back to the five basics', icon: 'fresh', run: a.resetProfile },
         { label: 'Import a profile…', icon: 'open', run: a.importProfile },
         { sep: true },
         { head: true, label: 'Presets' },

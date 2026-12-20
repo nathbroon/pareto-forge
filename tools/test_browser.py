@@ -90,11 +90,11 @@ def main():
         check('structures are drawn', first and first > 200, str(first))
 
         print('\nranking models')
-        page.click('#modes .chip:nth-child(5)')   # Pareto ranking
+        page.select_option('#modeSelect', 'pareto')
         page.wait_for_timeout(2500)
         fronts = page.eval_on_selector_all('#tbody .frontbadge', 'els => els.length')
         check('Pareto ranking rescores in place', fronts > 5, f'{fronts} front badges')
-        page.click('#modes .chip:nth-child(4)')   # probability of success
+        page.select_option('#modeSelect', 'probabilistic')
         page.wait_for_timeout(2500)
         check('probability model keeps the table', page.eval_on_selector_all('#tbody tr', 'e => e.length') > 5)
 
@@ -335,6 +335,36 @@ def main():
         check('double-click puts it back',
               page.evaluate("() => Charts.list()[0].view") is None)
 
+        print('\nprobes, library and earlier designs')
+        page.evaluate("() => { useExampleSet('library'); useExampleSet('prior'); }")
+        page.wait_for_timeout(2000)
+        lib = page.evaluate("() => S.sets.library && [S.sets.library.rows.length, S.sets.library.columns]")
+        check('the example library opens with its columns', bool(lib) and lib[0] == 12 and len(lib[1]) == 3,
+              str(lib))
+        check('earlier designs open too',
+              page.evaluate("() => S.sets.prior ? S.sets.prior.rows.length : 0") == 5)
+        keys = page.evaluate("() => S.profile.map(p => p.key)")
+        check('the five basics are the starting profile',
+              keys[:5] == ['mw', 'clogp', 'hba', 'hbd', 'tpsa'], ','.join(keys))
+        page.select_option('#modeSelect', 'geometric')
+        page.evaluate("() => applyEffort('fast')")
+        page.wait_for_timeout(400)
+        check('a run is costed before it starts',
+              'candidates' in page.eval_on_selector('#runline', 'e => e.textContent'),
+              page.eval_on_selector('#runline', 'e => e.textContent'))
+        page.click('#btnRun')
+        page.wait_for_function('!S.running && S.results.length > 20', timeout=240000)
+        origins = page.evaluate("""() => { const c = {}; for (const r of S.results)
+            c[r.origin || '?'] = (c[r.origin || '?'] || 0) + 1; return c; }""")
+        check('every structure records where it came from',
+              origins.get('library') == 12 and origins.get('prior') == 5
+              and origins.get('probe', 0) >= 1 and origins.get('design', 0) > 10, str(origins))
+        check('the table carries a From column',
+              'From' in page.eval_on_selector_all('#thead th', 'e => e.map(t => t.textContent)'))
+        kept = page.evaluate("""() => S.results.filter((r) => r.origin === 'library')
+            .filter((r) => Number.isFinite(r.props['f:measured_logD74'])).length""")
+        check('measurements from the file travel with the structures', kept == 12, f'{kept}/12')
+
         print('\nthe profile')
         page.eval_on_selector('.curve canvas', 'e => e.scrollIntoView({block: "center"})')
         page.wait_for_timeout(400)
@@ -365,6 +395,9 @@ def main():
         check('typing a limit there moves the curve', typed == 777, typed)
         page.keyboard.press('Escape')
 
+        # the rail keeps its detail behind folds; open them for the test
+        page.evaluate("() => document.querySelectorAll('.rail details').forEach(d => { d.open = true; })")
+        page.wait_for_timeout(300)
         page.click('#btnPatternNew')
         page.fill('#patternName', 'house style')
         page.click('#btnPatternSave')

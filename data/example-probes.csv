@@ -1,0 +1,6 @@
+# Three reference compounds, with two made-up measurements alongside the
+# real structures, so the import path has properties to carry.
+Name,SMILES,MW,measured_logD74,solubility_ugml
+celecoxib,Cc1ccc(-c2cc(C(F)(F)F)nn2-c2ccc(S(N)(=O)=O)cc2)cc1,381.4,3.09,6.3
+diclofenac,O=C(O)Cc1ccccc1Nc1c(Cl)cccc1Cl,296.2,4.5,1.8
+indometacin,COc1ccc2c(c1)c(CC(=O)O)c(C)n2C(=O)c1ccc(Cl)cc1,357.8,3.46,2.1

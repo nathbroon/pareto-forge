@@ -373,18 +373,29 @@ function qedAromaticRings(mol, ctx, rs) {
   return Math.max(0, rs.sssr - hit);
 }
 
-function cheapProperties(mol, ctx) {
+/* `want` is the set of property keys the run actually needs. The descriptor
+   block comes from one RDKit call and is effectively free; everything after it
+   is substructure matching, which is not. Scoring five properties used to cost
+   the same as scoring twenty because the alert list and the QED acceptor
+   queries ran either way. Pass nothing and it still computes the lot, which is
+   what the validation harness and the tests expect. */
+function cheapProperties(mol, ctx, want) {
+  const needs = (key) => !want || want.has(key);
   const props = mapDescriptors(JSON.parse(mol.get_descriptors()));
-  const rs = ringStats(mol, ctx);
-  props.logs = esol(props, rs.aromaticAtoms);
-  props.sync = complexity(props, {
-    maxRing: rs.maxRing, fusedPairs: rs.fusedPairs, oddElements: oddElementCount(mol),
-  });
-  if (ctx && ctx.alertQ) {
+  /* ring statistics feed ESOL, the complexity score and QED's aromatic count */
+  const ringsNeeded = needs('logs') || needs('sync') || needs('qed');
+  const rs = ringsNeeded ? ringStats(mol, ctx) : null;
+  if (needs('logs')) props.logs = esol(props, rs.aromaticAtoms);
+  if (needs('sync')) {
+    props.sync = complexity(props, {
+      maxRing: rs.maxRing, fusedPairs: rs.fusedPairs, oddElements: oddElementCount(mol),
+    });
+  }
+  if (ctx && ctx.alertQ && (needs('alerts') || needs('qed'))) {
     let alerts = 0;
     ctx.alertQ.forEach((q) => { if (matchesOf(mol, q).length) alerts += 1; });
     props.alerts = alerts;
-    if (ctx.qedParams && ctx.acceptorQ) {
+    if (needs('qed') && ctx.qedParams && ctx.acceptorQ) {
       let hba = 0;
       ctx.acceptorQ.forEach((q) => { hba += matchesOf(mol, q).length; });
       const arom = qedAromaticRings(mol, ctx, rs);

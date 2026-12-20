@@ -384,18 +384,29 @@ const Charts = (() => {
     /* Quantile edges collapse when a property is piled up on one value, and
        two bands reading "1.00-1.00" say nothing: keep the ones that cover a
        real span. */
-    const bands = BAND_COLOURS.map((hex, i) => ({
-      lo: edges[i],
-      hi: edges[i + 1],
-      name: edges[i] === edges[i + 1] ? fmt(edges[i]) : `${fmt(edges[i])}–${fmt(edges[i + 1])}`,
-      hex,
+    const ranges = [];
+    for (let i = 0; i < BAND_COLOURS.length; i += 1) {
+      const lo = edges[i];
+      const hi = edges[i + 1];
+      if (lo === hi && ranges.length) {
+        /* a pile of identical values at the top: let the band below it own
+           them rather than showing "1.00" on its own under "0.97-1.00" */
+        ranges[ranges.length - 1].closed = true;
+        continue;
+      }
+      ranges.push({ lo, hi, hex: BAND_COLOURS[i], closed: i === BAND_COLOURS.length - 1 });
+    }
+    const bands = ranges.map((r) => ({
+      lo: r.lo,
+      hi: r.hi,
+      name: r.lo === r.hi ? fmt(r.lo) : `${fmt(r.lo)}–${fmt(r.hi)}`,
+      hex: r.hex,
       test: (c) => {
         const v = valueOf(c, key);
         if (!Number.isFinite(v)) return false;
-        if (i === BAND_COLOURS.length - 1) return v >= edges[i];
-        return v >= edges[i] && v < edges[i + 1];
+        return v >= r.lo && (r.closed ? v <= r.hi : v < r.hi);
       },
-    })).filter((b, i, arr) => i === arr.length - 1 || b.lo !== b.hi);
+    }));
     const seen = new Set();
     return {
       kind: 'scale',

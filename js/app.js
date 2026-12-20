@@ -43,6 +43,10 @@ const S = {
   patterns: {},
   settings: {},
   libraries: [],
+  effort: 'medium',
+  sets: { library: null, prior: null },
+  probeProps: {},
+  loadedSet: {},
 };
 
 /** Load one of the bundled sets into a text box. */
@@ -54,23 +58,42 @@ async function loadBundled(id, target) {
     if (!node) return;
     node.value = smiles.join('\n');
     node.dispatchEvent(new Event('input'));
+    S.loadedSet = Object.assign({}, S.loadedSet, { [target]: id });
     save();
     if (target === '#query') renderQueryCard();
+    markChips();
     toast(`${smiles.length} structures loaded.`);
   } catch (err) {
     toast('That set could not be loaded.', true);
   }
 }
 
-/** Chips that load the bundled sets. */
+/** Chips that load the bundled sets, and show which one is in. */
 function bundledChips(target, use) {
   const chips = el('div', { class: 'chips' });
+  chips.dataset.target = target;
   S.libraries.filter((l) => !use || l.use === use).forEach((l) => {
-    chips.append(el('span', {
-      class: 'chip', title: l.description, onclick: () => loadBundled(l.id, target),
-    }, `${l.name} (${l.count})`));
+    const chip = el('span', {
+      class: 'chip', title: l.description, 'data-set': l.id,
+      onclick: () => loadBundled(l.id, target),
+    }, `${l.name} (${l.count})`);
+    chips.append(chip);
   });
   return chips;
+}
+
+/* A chip that has been loaded says so, and stops saying so as soon as the box
+   it filled has been edited: claiming a set is loaded when the text has moved
+   on would be worse than saying nothing. */
+function markChips() {
+  for (const host of document.querySelectorAll('.chips[data-target]')) {
+    const node = $(host.dataset.target);
+    const live = (S.loadedSet || {})[host.dataset.target];
+    for (const chip of host.querySelectorAll('.chip[data-set]')) {
+      const on = !!live && chip.dataset.set === live && !!node && node.value.trim().length > 0;
+      chip.classList.toggle('on', on);
+    }
+  }
 }
 
 const SETTINGS = [
@@ -176,6 +199,8 @@ async function boot() {
   loadPatterns();
   buildModes();
   buildPresets();
+  buildEffort();
+  renderSets();
   buildProfile(S.profile.length ? null : (S.config.defaults || {}).preset || 'oral');
   buildSettings();
   wire();
@@ -185,15 +210,12 @@ async function boot() {
      finding its site and setting the box do not, so they stay available: being
      able to look at the target is worth something even where Vina cannot run,
      and disabling the lot made it look as though docking had broken. */
+  /* Vina's build needs SharedArrayBuffer even on one thread, and browsers only
+     hand that to a cross-origin-isolated page. Saying so is not enough on its
+     own: say which part is missing, and offer to put the service worker back,
+     which is what fixes it on a host that sends no headers. */
   S.canSearch = typeof SharedArrayBuffer === 'function' && self.crossOriginIsolated !== false;
-  if (!S.canSearch) {
-    $('#dockLine').hidden = false;
-    $('#dockLine').innerHTML = '<b>The search engine cannot run on this copy of the page.</b>'
-      + ' Vina needs cross-origin isolation, which needs COOP and COEP headers or the'
-      + ' service worker that stands in for them. Receptors can still be fetched,'
-      + ' prepared and inspected here; to dock, run the repository with'
-      + ' <code>python tools/serve.py</code>, which sends those headers itself.';
-  }
+  if (!S.canSearch) explainNoSearch();
 
   Desk.init($('#desk'), {
     onCount: (n) => { $('#deskEmpty').hidden = n > 0; },
@@ -251,6 +273,8 @@ function onWorker(ev) {
       S.engine = m.version.split(' ')[0];
       $('#booting').hidden = true;
       $('#btnRun').disabled = false;
+      measureRates();
+      updateEstimate();
       break;
     case 'progress': onProgress(m); break;
     case 'done': onDone(m); break;
@@ -260,6 +284,7 @@ function onWorker(ev) {
       S.queryInfo = m.info;
       S.queryPoints = m.info.points || null;
       renderQueryCard();
+      measureRates();
       if (was && S.refId !== was) rePoseOverlays();
       if (S.refResolve) { S.refResolve(m.info); S.refResolve = null; }
       break;
@@ -283,6 +308,10 @@ function onWorker(ev) {
       toast(`Model ${m.model.name} trained.`);
       break;
     case 'predicted': onPredicted(m.results); break;
+    case 'bench':
+      S.rates = { cheap: m.cheap, shape: m.shape || (S.rates || {}).shape };
+      updateEstimate();
+      break;
     case 'models': break;
     case 'error':
       toast(m.error, true);
@@ -331,6 +360,8 @@ function buildStrategies() {
 }
 
 function buildStratOptions() {
+  /* the shape of the search changed, so the estimate has too */
+  setTimeout(updateEstimate, 0);
   const host = $('#stratOpts');
   host.innerHTML = '';
   const area = (id, placeholder, value) => {
@@ -459,21 +490,20 @@ const MODES = [
     'Score with your own formula over the property keys.'],
 ];
 
+/* Seven ways of combining the properties, as a dropdown rather than seven
+   chips: it is a choice of one, and the rail has better uses for four rows. */
 function buildModes() {
-  const host = $('#modes');
+  const host = $('#modeSelect');
   host.innerHTML = '';
-  MODES.forEach(([id, label]) => {
-    host.appendChild(el('span', {
-      class: `chip${S.model.mode === id ? ' on' : ''}`,
-      onclick: () => {
-        S.model.mode = id;
-        $('#expressionBox').hidden = id !== 'expression';
-        buildModes();
-        save();
-        if (S.results.length) rescore();
-      },
-    }, label));
-  });
+  MODES.forEach(([id, label]) => host.appendChild(el('option', { value: id }, label)));
+  host.value = S.model.mode;
+  host.onchange = () => {
+    S.model.mode = host.value;
+    buildModes();
+    renderCurves();
+    save();
+    if (S.results.length) rescore();
+  };
   const note = MODES.find((m) => m[0] === S.model.mode);
   $('#modeNote').textContent = note ? note[2] : '';
   $('#expressionBox').hidden = S.model.mode !== 'expression';
@@ -1049,8 +1079,12 @@ function gatherInput() {
   const input = { caps: pool.caps, linkers: pool.linkers, seeds };
   input.transforms = S.transforms.map((i) => Build.TRANSFORMS[i]).filter(Boolean);
   if (S.strategy === 'library') {
-    input.library = ($('#libraryText') ? $('#libraryText').value : '')
+    const typed = ($('#libraryText') ? $('#libraryText').value : '')
       .split('\n').map((l) => l.trim().split(/\s+/)[0]).filter((l) => l && !l.startsWith('#'));
+    const loaded = setsState().library;
+    /* a library opened as a set is the obvious thing to screen; the text box
+       stays for pasting something one-off */
+    input.library = typed.length ? typed : (loaded ? loaded.rows.map((r) => r.smiles) : []);
   }
   if (S.strategy === 'enumerate') {
     input.scaffold = ($('#scaffold') || {}).value || '';
@@ -1127,6 +1161,9 @@ async function run() {
     cmd: 'run',
     strategy: S.strategy,
     input,
+    /* probes, the library and any earlier designs go in with the run so they
+       are scored on the same profile and sit in the same table */
+    preload: preloadRows(),
     profile: S.profile,
     model,
     params: {
@@ -1155,14 +1192,16 @@ async function run() {
 function onProgress(m) {
   const pct = m.totalSteps ? Math.round(((m.done + 1) / m.totalSteps) * 100) : 0;
   $('#bar').style.width = `${pct}%`;
-  $('#runline').textContent = `${m.stage} · ${m.scored} scored · `
-    + `${m.bestScore === null ? '' : `best ${m.bestScore.toFixed(3)} · `}${m.seconds.toFixed(1)} s`;
-
+  const best = Number.isFinite(m.bestScore) ? `best ${m.bestScore.toFixed(3)} · ` : '';
+  const secs = Number.isFinite(m.seconds) ? `${m.seconds.toFixed(1)} s` : '';
+  $('#runline').textContent = [`${m.stage}`, `${m.scored} scored`, best + secs]
+    .filter((bit) => bit && bit.trim()).join(' · ');
 }
 
 function onDone(m) {
   Session.touch();
   stopUi();
+  if (!m.stopped) noteRunRate(m.scored, m.seconds);
   S.results = m.results;
   $('#runline').textContent = `${m.stopped ? 'stopped' : 'done'} · ${m.scored} scored · `
     + `${m.results.length} kept · ${m.seconds.toFixed(1)} s`;
@@ -1172,6 +1211,7 @@ function onDone(m) {
 
 function stopUi() {
   S.running = false;
+  $('#btnStop').disabled = false;
   $('#btnRun').hidden = false;
   $('#btnStop').hidden = true;
 }
@@ -1184,11 +1224,13 @@ function rescore() {
      lost on the round trip, so it is held here and put back */
   S.carry = new Map(S.results.map((c) => [c.smiles, {
     molblock: c.molblock, dockPose: c.dockPose, points: c.points, refId: c.refId,
-    dockModes: c.dockModes, dockNote: c.dockNote,
+    dockModes: c.dockModes, dockNote: c.dockNote, origin: c.origin,
   }]));
   S.worker.postMessage({
     cmd: 'score',
-    candidates: S.results.map((c) => ({ smiles: c.smiles, props: c.props, molblock: c.molblock })),
+    candidates: S.results.map((c) => ({
+      smiles: c.smiles, props: c.props, molblock: c.molblock, origin: c.origin,
+    })),
     profile: S.profile,
     model,
   });
@@ -1233,6 +1275,7 @@ function sortedResults() {
       if (key === 'rank') return c.rank;
       if (key === 'score') return -c.score;
       if (key === 'front') return c.front;
+      if (key === 'origin') return ['probe', 'library', 'prior', 'design'].indexOf(c.origin || 'design');
       return -(c.props[key] === undefined ? -Infinity : c.props[key]);
     };
     return (get(a) - get(b)) * dir;
@@ -1266,7 +1309,8 @@ function renderTable() {
     });
     return n;
   };
-  head.append(th('#', 'rank', 'l'), el('th', { class: 'l' }, 'Structure'), th('Score', 'score'));
+  head.append(th('#', 'rank', 'l'), el('th', { class: 'l' }, 'Structure'),
+    th('From', 'origin', 'l'), th('Score', 'score'));
   if (S.model.mode === 'pareto') head.append(th('Front', 'front'));
   keys.forEach((k) => {
     const spec = S.profile.find((p) => p.key === k);
@@ -1301,6 +1345,10 @@ function renderTable() {
     const struct = el('td', { class: 'struct l' });
     struct.innerHTML = depict(c.smiles, 124, 70);
     tr.append(struct);
+    const origin = c.origin || 'design';
+    const meta = ORIGIN_LABELS[origin] || [origin, origin];
+    tr.append(el('td', { class: 'l' },
+      `<span class="origin ${origin}" title="${meta[1]}">${meta[0]}</span>`));
     tr.append(el('td', {}, `${fmt(c.score, 3)}${c.sd ? ` <span style="color:var(--dim)">±${fmt(c.sd, 2)}</span>` : ''}`));
     if (S.model.mode === 'pareto') {
       tr.append(el('td', {}, `<span class="frontbadge">${c.front + 1}</span>`));
@@ -1790,11 +1838,7 @@ let dockCancel = null;
 
 /** Dock a single candidate - the row button's path into a pose window. */
 async function dockOne(c, win) {
-  if (!S.canSearch) {
-    toast('Vina needs cross-origin isolation, which this copy of the page does not have.'
-      + ' Run it with python tools/serve.py to dock.', true);
-    return;
-  }
+  if (!S.canSearch) { explainNoSearch(); toast('Docking cannot search here — see the note under Docking.', true); return; }
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
   if (S.docking) { toast('Docking already running.', true); return; }
   await runDocking([c]);
@@ -1811,13 +1855,51 @@ async function dockOne(c, win) {
   }
 }
 
+/* What is missing, in the page's own words, and the one button that can fix
+   it where fixing it is possible. */
+function explainNoSearch() {
+  const line = $('#dockLine');
+  line.hidden = false;
+  const https = location.protocol === 'https:' || location.hostname === 'localhost'
+    || location.hostname === '127.0.0.1';
+  const swOk = 'serviceWorker' in navigator && https;
+  const why = [];
+  why.push(self.crossOriginIsolated ? 'the page is isolated'
+    : 'the page is not cross-origin isolated');
+  why.push(typeof SharedArrayBuffer === 'function' ? 'SharedArrayBuffer is there'
+    : 'SharedArrayBuffer is not available');
+  if (location.protocol === 'file:') why.push('it was opened as a file, not served');
+  else if (!swOk) why.push('service workers are not available here');
+
+  line.innerHTML = `<b>Docking cannot search on this copy of the page.</b> `
+    + `Vina needs cross-origin isolation — ${why.join(', ')}. `
+    + 'Receptors can still be fetched, prepared and inspected.';
+  if (swOk) {
+    const fix = el('button', {
+      class: 'btn',
+      style: 'margin-top:6px',
+      onclick: async () => {
+        try {
+          const reg = await navigator.serviceWorker.register('coi-serviceworker.js');
+          await reg.update();
+          toast('Reloading under isolation…');
+          setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+          toast(`The browser would not register the worker: ${err.message}`, true);
+        }
+      },
+    }, 'Turn isolation on and reload');
+    line.append(fix);
+  } else {
+    line.append(el('p', { class: 'hint', style: 'margin-top:6px' },
+      'Serve the folder instead — <code>python tools/serve.py</code> sends the'
+      + ' headers itself — and docking will work.'));
+  }
+}
+
 async function dockTopHits() {
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
-  if (!S.canSearch) {
-    toast('Vina needs cross-origin isolation, which this copy of the page does not have.'
-      + ' Run it with python tools/serve.py to dock.', true);
-    return;
-  }
+  if (!S.canSearch) { explainNoSearch(); toast('Docking cannot search here — see the note under Docking.', true); return; }
   /* the selection if there is one, otherwise the best few: docking the whole
      table is never what anyone means */
   const wanted = Math.max(1, S.settings.dockTop === undefined ? 5 : S.settings.dockTop);
@@ -2055,8 +2137,28 @@ function save() {
       transforms: S.transforms,
       query: $('#query').value,
       expression: ($('#expression') || {}).value,
+      loadedSet: S.loadedSet || {},
+      effort: S.effort || 'medium',
+      /* the sets themselves can be large; what is kept here is enough to say
+         what is loaded, and the bench file carries the structures */
+      sets: Object.fromEntries(Object.entries(setsState()).map(([k, v]) => [k,
+        v ? { name: v.name, rows: v.rows.slice(0, 4000), columns: v.columns } : null])),
+      probeProps: S.probeProps || {},
     }));
   } catch (err) { /* private browsing, never mind */ }
+}
+
+/* The profile used to open with ten properties. Anyone who had used the page
+   before has that set saved, so a new default alone would never reach them.
+   An untouched old profile is replaced; one that has been edited is left
+   alone, because losing someone's work to a change of mind about defaults
+   would be worse than showing them five curves too many. */
+const OLD_DEFAULT_KEYS = ['mw', 'clogp', 'tpsa', 'hbd', 'hba', 'rotb', 'fsp3', 'qed', 'sync', 'alerts'];
+
+function isUntouchedOldDefault(profile) {
+  if (!profile || profile.length !== OLD_DEFAULT_KEYS.length) return false;
+  const keys = profile.map((p) => p.key).sort();
+  return keys.join(',') === OLD_DEFAULT_KEYS.slice().sort().join(',');
 }
 
 function restore() {
@@ -2066,8 +2168,13 @@ function restore() {
   S.strategy = saved.strategy || S.strategy;
   S.model = saved.model || S.model;
   S.profile = (saved.profile || []).length ? saved.profile : [];
+  if (isUntouchedOldDefault(S.profile)) S.profile = [];
   S.settings = saved.settings || {};
   S.transforms = saved.transforms || S.transforms;
+  S.loadedSet = saved.loadedSet || {};
+  S.effort = saved.effort || 'medium';
+  S.sets = saved.sets || { library: null, prior: null };
+  S.probeProps = saved.probeProps || {};
   if (saved.query) $('#query').value = saved.query;
   if (saved.expression) $('#expression').value = saved.expression;
 }
@@ -2129,15 +2236,26 @@ function wire() {
   };
   $('#btnQueryFile').onclick = () => $('#queryFile').click();
   const seedChips = bundledChips('#query');
-  seedChips.style.marginBottom = '2px';
-  $('#qcard').parentElement.insertBefore(seedChips, $('#qcard'));
+  $('#probeSets').replaceWith(seedChips);
+  seedChips.id = 'probeSets';
+  $('#query').addEventListener('input', () => {
+    updateEstimate();
+    if ((S.loadedSet || {})['#query']) {
+      S.loadedSet['#query'] = null;
+      markChips();
+    }
+  });
   $('#queryFile').onchange = async (e) => {
     const f = e.target.files[0];
-    if (f) { $('#query').value = await f.text(); renderQueryCard(); save(); }
+    if (f) await loadProbeFile(await f.text(), f.name);
   };
   dropTarget($('#query'));
   $('#btnRun').onclick = run;
-  $('#btnStop').onclick = () => { S.worker.postMessage({ cmd: 'stop' }); };
+  $('#btnStop').onclick = () => {
+    S.worker.postMessage({ cmd: 'stop' });
+    $('#btnStop').disabled = true;
+    $('#runline').textContent = 'stopping — finishing the molecule in hand…';
+  };
   $('#btnClear').onclick = () => { S.results = []; S.selected = null; renderAll(); };
   $('#btnAddProp').onclick = () => { buildPropDialog(); $('#dlgProp').showModal(); };
   $('#btnModelNew').onclick = () => Models.buildDialog();
@@ -2541,6 +2659,13 @@ function actions() {
     isRunning: () => !!S.running,
     hasHits: () => S.results.length > 0,
     addProperty: () => { buildPropDialog(); $('#dlgProp').showModal(); },
+    resetProfile: () => {
+      S.profile = [];
+      buildProfile('oral');
+      save();
+      if (S.results.length) rescore();
+      toast('Profile back to the five basics.');
+    },
     importProfile: () => $('#profileFile').click(),
     runSettings: () => { buildSettings(); $('#dlgSettings').showModal(); },
     presets: () => Object.entries(Objectives.PRESETS).map(([name, p]) => ({ name, label: p.label })),
@@ -2924,6 +3049,352 @@ function tableCount() {
   const sel = S.selection ? S.selection.size : 0;
   return `${shown.toLocaleString()}${shown === S.results.length ? '' : ` of ${S.results.length.toLocaleString()}`}`
     + `${sel ? ` · ${sel.toLocaleString()} selected` : ''}`;
+}
+
+/* ------------------------------------------------------------- sets */
+
+/* Three kinds of structure meet in the table and they are not the same thing:
+   probes are the compounds you already know are interesting, a library is
+   what you are looking through, and designs are what the search made. Each
+   row says which it is, and a set brought in from a file keeps whatever
+   columns the file carried - a measured logD stays measured rather than being
+   quietly replaced by a calculated one. */
+const ORIGIN_LABELS = {
+  probe: ['probe', 'Brought in as a probe — a reference you already trust'],
+  library: ['library', 'From the library you are looking through'],
+  design: ['design', 'Made by the search'],
+  prior: ['earlier', 'A design from an earlier run, brought back in'],
+};
+
+function setsState() {
+  S.sets = S.sets || { library: null, prior: null };
+  return S.sets;
+}
+
+/* Everything in a file that is not the structure column and parses as a
+   number becomes a property. They are prefixed so an imported logD can sit
+   beside the calculated cLogP without one pretending to be the other. */
+function adoptColumns(table, structureCol) {
+  const keys = [];
+  for (const col of table.columns) {
+    if (col === structureCol) continue;
+    const vals = table.rows.map((r) => Number(r[col])).filter(Number.isFinite);
+    if (vals.length < Math.max(2, table.rows.length * 0.5)) continue;
+    const key = `f:${col.replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 24)}`;
+    const dp = vals.some((v) => Math.abs(v) < 10 && v % 1 !== 0) ? 2 : 1;
+    Chem.PROPERTY_LABELS[key] = [col.slice(0, 12), `${col} (from the file)`, dp, 'mid'];
+    keys.push([key, col]);
+  }
+  return keys;
+}
+
+function structureColumnOf(table) {
+  const looksLike = (c) => {
+    const sample = table.rows.slice(0, 20).map((r) => r[c] || '');
+    const hits = sample.filter((v) => /[A-Za-z]/.test(v) && /[cCnNoO=#()[\]]/.test(v) && v.length > 3);
+    return hits.length >= Math.max(2, sample.length * 0.6);
+  };
+  return table.columns.find((c) => /^(smiles|structure|canonical_smiles)$/i.test(c))
+    || table.columns.find(looksLike)
+    || table.columns[0];
+}
+
+async function loadSet(kind, text, name) {
+  const table = Models.parseTable(text, name);
+  if (!table || !table.rows.length) {
+    /* a bare list of SMILES is a perfectly good file and has no header */
+    const lines = String(text).split(/\r?\n/).map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    if (!lines.length) { toast('Nothing readable in that file.', true); return; }
+    setsState()[kind] = {
+      name,
+      rows: lines.map((l) => ({ smiles: l.split(/\s+/)[0], props: {} })),
+      columns: [],
+    };
+    renderSets();
+    save();
+    return;
+  }
+  const col = structureColumnOf(table);
+  const cols = adoptColumns(table, col);
+  const rows = [];
+  for (const r of table.rows) {
+    const smiles = String(r[col] || '').trim();
+    if (!smiles) continue;
+    const props = {};
+    for (const [key, source] of cols) {
+      const v = Number(r[source]);
+      if (Number.isFinite(v)) props[key] = v;
+    }
+    rows.push({ smiles, props, name: r.Name || r.name || null });
+  }
+  if (!rows.length) { toast('No structures in that file.', true); return; }
+  setsState()[kind] = { name, rows, columns: cols.map(([, c]) => c) };
+  renderSets();
+  save();
+  toast(`${rows.length} structures from ${name}`
+    + `${cols.length ? ` with ${cols.length} column${cols.length > 1 ? 's' : ''}` : ''}.`);
+}
+
+function renderSets() {
+  const sets = setsState();
+  const row = (hostId, kind, label, tip) => {
+    const host = $(hostId);
+    if (!host) return;
+    host.textContent = '';
+    const set = sets[kind];
+    host.append(el('span', { class: 'nm', 'data-tip': tip }, label));
+    host.append(el('span', { class: 'ct' },
+      set ? `${set.rows.length} from ${set.name}` : 'none'));
+    host.append(UI.iconButton('open', `Open a file of ${label.toLowerCase()}`, {
+      onClick: () => pickSetFile(kind),
+    }));
+    host.append(UI.iconButton('flask', 'Use the bundled example', {
+      onClick: () => useExampleSet(kind),
+    }));
+    if (set) {
+      host.append(UI.iconButton('trash', `Clear the ${label.toLowerCase()}`, {
+        className: 'danger',
+        onClick: () => { sets[kind] = null; renderSets(); save(); },
+      }));
+    }
+  };
+  row('#rowLibrary', 'library', 'Library', 'Structures to look through, scored alongside the designs');
+  row('#rowPrior', 'prior', 'Earlier designs', 'Designs from a previous run, brought back in for comparison');
+  updateEstimate();
+}
+
+function pickSetFile(kind) {
+  const input = $('#setFile');
+  input.value = '';
+  input.onchange = async () => {
+    const f = input.files[0];
+    if (f) await loadSet(kind, await f.text(), f.name);
+  };
+  input.click();
+}
+
+async function useExampleSet(kind) {
+  const file = kind === 'library' ? 'example-library.csv' : 'example-designs.csv';
+  try {
+    const text = await (await fetch(`data/${file}`)).text();
+    await loadSet(kind, text, file);
+  } catch (err) {
+    toast('The example could not be loaded.', true);
+  }
+}
+
+/* Probes can come from a file too, with their own columns. */
+async function loadProbeFile(text, name) {
+  const table = Models.parseTable(text, name);
+  if (table && table.rows.length && table.columns.length > 1) {
+    const col = structureColumnOf(table);
+    const cols = adoptColumns(table, col);
+    S.probeProps = {};
+    const smiles = [];
+    for (const r of table.rows) {
+      const smi = String(r[col] || '').trim();
+      if (!smi) continue;
+      smiles.push(smi);
+      const props = {};
+      for (const [key, source] of cols) {
+        const v = Number(r[source]);
+        if (Number.isFinite(v)) props[key] = v;
+      }
+      S.probeProps[smi] = props;
+    }
+    $('#query').value = smiles.join('\n');
+    toast(`${smiles.length} probes from ${name}`
+      + `${cols.length ? ` with ${cols.length} column${cols.length > 1 ? 's' : ''}` : ''}.`);
+  } else {
+    S.probeProps = {};
+    $('#query').value = text;
+  }
+  renderQueryCard();
+  save();
+}
+
+/* What goes into a run besides what the strategy makes: the probes, the
+   library and any earlier designs, each carrying its origin and whatever the
+   file said about it. */
+function preloadRows() {
+  const sets = setsState();
+  const out = [];
+  const seen = new Set();
+  const push = (smiles, origin, props) => {
+    const key = String(smiles || '').trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ smiles: key, origin, props: props || {} });
+  };
+  for (const smi of queryLines()) push(smi, 'probe', (S.probeProps || {})[smi]);
+  if (sets.library) for (const r of sets.library.rows) push(r.smiles, 'library', r.props);
+  if (sets.prior) for (const r of sets.prior.rows) push(r.smiles, 'prior', r.props);
+  return out;
+}
+
+/* ------------------------------------------------------- how long a run is */
+
+/* Three sizes of run. The knobs underneath are the same ones Settings shows;
+   these are the combinations worth having, so the common case is one click
+   rather than six sliders. Quality here means how much of the space is
+   covered and how much 3D is done, not a different algorithm. */
+const EFFORTS = {
+  fast: {
+    label: 'Fast',
+    tip: 'A quick look: a small population, few generations and 3D on the very best only',
+    settings: { population: 40, generations: 6, rounds: 2, beam: 12, perParent: 20,
+      depth: 1, maxCandidates: 1500, shapeTop: 8, nConfs: 2 },
+  },
+  medium: {
+    label: 'Medium',
+    tip: 'The sensible default: enough generations to converge and 3D on the best of each batch',
+    settings: { population: 80, generations: 25, rounds: 3, beam: 24, perParent: 40,
+      depth: 2, maxCandidates: 4000, shapeTop: 25, nConfs: 3 },
+  },
+  long: {
+    label: 'Thorough',
+    tip: 'Leave it running: a large population, many generations and more conformers each',
+    settings: { population: 160, generations: 80, rounds: 5, beam: 48, perParent: 80,
+      depth: 3, maxCandidates: 12000, shapeTop: 60, nConfs: 6 },
+  },
+};
+
+function applyEffort(name) {
+  const effort = EFFORTS[name];
+  if (!effort) return;
+  S.effort = name;
+  Object.assign(S.settings, effort.settings);
+  buildEffort();
+  buildSettings();
+  save();
+  updateEstimate();
+}
+
+function buildEffort() {
+  const host = $('#effortRow');
+  if (!host) return;
+  host.textContent = '';
+  const seg = el('div', { class: 'effort' });
+  for (const [id, e] of Object.entries(EFFORTS)) {
+    seg.append(el('button', {
+      class: S.effort === id ? 'on' : '',
+      type: 'button',
+      'data-effort': id,
+      'data-tip': e.tip,
+      onclick: () => applyEffort(id),
+    }, e.label));
+  }
+  host.append(seg);
+}
+
+/* How long this will take, before pressing anything.
+
+   The numbers come from the machine this is running on rather than from a
+   table: roughly 2,000 cheap properties a second per core-ish, and a shape
+   overlay — conformers, alignment, the lot — at about a third of a second
+   each. Both are measured once the engine has booted. The answer is rounded
+   hard and given as a range, because an estimate pretending to be a
+   prediction is worse than no estimate. */
+const RATE = { cheap: 2000, shape: 3 };
+
+function candidateCount() {
+  const st = S.settings;
+  const strategy = S.strategy;
+  const seeds = Math.max(1, queryLines().length);
+  if (strategy === 'denovo') return (st.population || 80) * (st.generations || 25);
+  if (strategy === 'grow') return (st.beam || 24) * (st.perParent || 40) * (st.rounds || 3);
+  if (strategy === 'transform') return (st.beam || 24) * 24 * (st.depth || 2);
+  if (strategy === 'link') return Math.min(st.maxCandidates || 4000, seeds * seeds * 40);
+  if (strategy === 'library') {
+    const loaded = setsState().library;
+    const typed = ($('#libraryText') || {}).value;
+    const n = typed ? typed.split('\n').filter((l) => l.trim()).length
+      : (loaded ? loaded.rows.length : 0);
+    return n || 0;
+  }
+  return st.maxCandidates || 4000;
+}
+
+/* Scoring is not the whole cost: building the molecules in the first place —
+   graph surgery, canonicalisation, dedup — takes longer than scoring them.
+   Rather than invent a factor, the page remembers how fast each kind of run
+   actually went on this machine and uses that next time. The micro-benchmark
+   is only the starting guess, discounted for the construction it does not
+   measure. */
+const BUILD_FACTOR = 0.25;
+
+function rateKey() {
+  const wants3d = S.profile.some((p) => p.use && (p.key === 'shape' || p.key === 'colour'));
+  return `${S.strategy}${wants3d ? ':3d' : ''}`;
+}
+
+function observedRate() {
+  const obs = (S.rates && S.rates.obs) || {};
+  return obs[rateKey()] || null;
+}
+
+function noteRunRate(scored, seconds) {
+  if (!scored || seconds < 2) return;
+  S.rates = S.rates || {};
+  S.rates.obs = S.rates.obs || {};
+  const key = rateKey();
+  const now = scored / seconds;
+  const was = S.rates.obs[key];
+  /* a moving average, so one odd run does not throw the estimate off */
+  S.rates.obs[key] = was ? was * 0.6 + now * 0.4 : now;
+  try { localStorage.setItem('edgeworth-rates', JSON.stringify(S.rates)); } catch (err) { /* fine */ }
+  updateEstimate();
+}
+
+function estimateSeconds() {
+  const n = candidateCount() + preloadRows().length;
+  const wants3d = S.profile.some((p) => p.use && (p.key === 'shape' || p.key === 'colour'));
+  const seen = observedRate();
+  if (seen) return { seconds: n / seen, n, wants3d, measured: true };
+  const cheap = n / ((S.rates && S.rates.cheap ? S.rates.cheap : RATE.cheap) * BUILD_FACTOR);
+  let shape = 0;
+  if (wants3d) {
+    const perBatch = Math.min(S.settings.shapeTop || 25, 200);
+    const batches = S.strategy === 'denovo' ? (S.settings.generations || 25)
+      : Math.max(1, Math.round(n / 200));
+    const rate = S.rates && S.rates.shape ? S.rates.shape : RATE.shape;
+    shape = (perBatch * batches) / rate;
+  }
+  return { seconds: cheap + shape, n, wants3d, measured: false };
+}
+
+function sayDuration(secs) {
+  if (secs < 25) return 'a few seconds';
+  if (secs < 90) return `about ${Math.round(secs / 10) * 10} seconds`;
+  if (secs < 3600) {
+    const m = secs / 60;
+    return m < 10 ? `about ${Math.round(m)} minute${Math.round(m) === 1 ? '' : 's'}`
+      : `about ${Math.round(m / 5) * 5} minutes`;
+  }
+  return 'over an hour';
+}
+
+function updateEstimate() {
+  const host = $('#runline');
+  if (!host || S.running) return;
+  const { seconds, n, wants3d, measured } = estimateSeconds();
+  if (!n) { host.textContent = 'idle'; return; }
+  const bits = [`${n.toLocaleString()} candidates`,
+    `${sayDuration(seconds)}${wants3d ? ' with 3D' : ''}${measured ? '' : ', roughly'}`];
+  if (seconds > 3600) bits.push('Fast or fewer generations would cut it');
+  host.textContent = bits.join(' · ');
+}
+
+/* Measure what this machine actually does, once, so the estimate is about
+   this laptop rather than about mine. */
+function measureRates() {
+  if (!S.worker) return;
+  if (!S.rates) {
+    try { S.rates = JSON.parse(localStorage.getItem('edgeworth-rates') || 'null') || {}; }
+    catch (err) { S.rates = {}; }
+  }
+  S.worker.postMessage({ cmd: 'bench', profile: S.profile, nConfs: S.settings.nConfs || 3 });
 }
 
 boot();

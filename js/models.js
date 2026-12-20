@@ -26,7 +26,10 @@ const Models = (() => {
      thing in the way. */
   function parseTable(text, filename) {
     if (/\$\$\$\$/.test(text) || /\n\s*M  END/.test(text)) return parseSdf(text);
-    const lines = text.split(/\r?\n/).filter((l) => l.trim().length);
+    /* files often open with a note about where they came from; a line that
+       starts with # is a comment, not the header */
+    const lines = text.split(/\r?\n/)
+      .filter((l) => l.trim().length && !l.trim().startsWith('#'));
     if (!lines.length) return null;
     const counts = [[',', 0], ['\t', 0], [';', 0]].map(([d]) => [d, (lines[0].match(new RegExp(`\\${d}`, 'g')) || []).length]);
     const sep = counts.sort((a, b) => b[1] - a[1])[0][1] ? counts[0][0] : /\s+/;

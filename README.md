@@ -34,6 +34,36 @@ A pose panel and an overlay panel side by side — the same molecule docked into
 
 ## What it does
 
+**What goes in — probes, a library, earlier designs**
+
+Three kinds of structure can be opened, and every row in the table records which
+kind it is in a **From** column, so a measured compound is never quietly mixed in
+with something the generator invented:
+
+| Opened as | What it means |
+| --- | --- |
+| Probe | a reference you already like — the query, the 3D shape template |
+| Library | a set you want to investigate, scored exactly as it stands |
+| Earlier designs | designs from a previous round, carried in for comparison |
+| Design | made in this run by one of the search strategies |
+
+A library or a design set is a CSV, TSV or SDF with a structure column and any
+measurements you already have. Those columns come through untouched and can be
+put straight into the profile alongside the computed ones, so you can score on a
+measured logD and a predicted one side by side. Three small example files live in
+`data/` — `example-probes.csv`, `example-library.csv` and `example-designs.csv` —
+and open from the flask button next to each row. They hold real analgesic
+structures with invented measurements, marked as such in the file.
+
+**How hard to look — fast, medium or thorough**
+
+A run is costed before it starts: the candidate count and a time estimate appear
+under the Run button, and the estimate learns from the runs you have actually
+done on this machine rather than guessing forever. Three efforts set the
+population, generations and how deep the 3D tier goes — Fast for a look around,
+Thorough when the answer matters. Stop lands within a couple of seconds even
+with 3D scoring on, and keeps everything scored up to that point.
+
 **The search space — seven ways to make new molecules**
 
 | Strategy | What it does |
@@ -310,6 +340,13 @@ straight away — no service worker, no reload. `--port` picks a different port,
 leaves the browser alone. Any other static server works too (`python -m
 http.server` will do everything except docking).
 
+If the page says the search engine or Vina needs cross-origin isolation, it is
+being served without those two headers — open it through `tools/serve.py` rather
+than from the file system or a plain static server. Everything except the search
+worker and docking still works meanwhile: a receptor can be fetched, prepared and
+boxed, and the message carries a button that re-registers the fallback service
+worker and reloads.
+
 **Published, for other people to use:** push to a public repository and turn on
 GitHub Pages — see `DEPLOYMENT.md`, which also covers what changes when the
 repository is private.
@@ -326,6 +363,13 @@ either a tiny search or a long wait, so the cheap tier drives the search, the 3D
 tier refines the best of each batch, and docking is reserved for the hits you
 decide to spend time on. The table says plainly which candidates never reached
 the 3D tier rather than scoring them zero.
+
+The cheap tier only computes what the profile actually asks for: ring statistics,
+structural alerts, QED and the synthetic-accessibility estimate are each skipped
+when nothing scores on them, and Morgan fingerprints are only built when novelty,
+similarity or a model needs them. On a profile of the five basics that is roughly
+twice the throughput of computing everything, with identical numbers for the
+properties that are computed — the engine tests check both.
 
 ## Honesty about the numbers
 

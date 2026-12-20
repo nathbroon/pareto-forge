@@ -257,17 +257,32 @@ function heavyish(smiles) {
   return (smiles.match(/\[[^\]]*\]|Cl|Br|[BCNOSPFIbcnosp]/g) || []).length;
 }
 
+/* What this run needs computed. The profile says most of it; a model needs
+   its descriptor block whether or not the profile mentions them; and a
+   fingerprint is only worth making if something is going to compare it. */
+let wanted = null;
+let wantFp = true;
+
+function setWanted(profile) {
+  const keys = new Set((profile || []).map((p) => p.key));
+  /* the table shows what the profile shows, and the score needs nothing else */
+  if (models.length) for (const k of Train.DESCRIPTORS) keys.add(k);
+  if (keys.has('le') || keys.has('dock')) keys.add('heavy');
+  wanted = keys;
+  wantFp = keys.has('sim2d') || keys.has('novelty') || models.length > 0;
+}
+
 function scoreSmiles(smiles) {
   let mol = null;
   try {
     mol = RDKit.get_mol(smiles);
     if (!mol || !mol.is_valid()) return null;
-    const props = Chem.cheapProperties(mol, qedCtx);
-    const fp = fpOf(mol);
-    if (queryFp) props.sim2d = tanimoto(fp, queryFp);
-    if (startFps.length) props.novelty = 1 - maxSimilarity(fp, startFps);
+    const props = Chem.cheapProperties(mol, qedCtx, wanted);
+    const fp = wantFp || queryFp || startFps.length ? fpOf(mol) : null;
+    if (queryFp && fp) props.sim2d = tanimoto(fp, queryFp);
+    if (startFps.length && fp) props.novelty = 1 - maxSimilarity(fp, startFps);
     let outside = null;
-    if (models.length) {
+    if (models.length && fp) {
       const pred = Train.predictAll(models, props, fp);
       Object.assign(props, pred.props);
       if (pred.outside.length) outside = pred.outside;
@@ -294,7 +309,12 @@ function applyModel(cand) {
 
 /** Score a batch: cheap tier for all, 3D for the most promising if the
  *  profile asks for shape or colour. */
-function scoreBatch(list) {
+/* Scoring is interruptible. The 3D tier is the long pole - a few hundred
+   milliseconds a molecule - and while it runs the worker cannot receive a stop
+   message, so checking a flag that nothing can set is no use. Every few
+   molecules it gives the event loop a turn, which is what lets Stop actually
+   stop. */
+async function scoreBatch(list) {
   const out = [];
   const seen = new Set();
   list.forEach((smiles) => {
@@ -307,8 +327,13 @@ function scoreBatch(list) {
   if (wants3d && reference) {
     const k = Math.max(1, Math.min(out.length, job.settings.shapeTop || 25));
     const order = out.slice().sort((a, b) => b.score - a.score).slice(0, k);
-    order.forEach((c) => {
-      if (stopped) return;
+    for (let i = 0; i < order.length; i += 1) {
+      if (stopped) break;
+      /* a turn for the message queue, so a stop pressed mid-batch lands here
+         rather than after the whole batch */
+      if (i % 4 === 0) await new Promise((r) => { setTimeout(r, 0); });
+      if (stopped) break;
+      const c = order[i];
       const s = shapeScore(c.smiles, job.settings);
       if (s) {
         c.props.shape = s.shape;
@@ -323,7 +348,7 @@ function scoreBatch(list) {
         c.props.colour = 0;
         applyModel(c);
       }
-    });
+    }
     /* candidates that never reached the 3D tier are marked, not scored as
        zero, so the table can say so rather than implying a bad overlay */
     out.forEach((c) => { if (c.props.shape === undefined) c.tier = 'cheap'; });
@@ -361,6 +386,7 @@ async function run(msg) {
     settings: msg.settings || {},
     strategy: msg.strategy,
   };
+  setWanted(msg.profile);
   const strategy = Generate.STRATEGIES[msg.strategy];
   if (!strategy) throw new Error(`Unknown strategy "${msg.strategy}".`);
   const input = buildInput(msg);
@@ -381,13 +407,36 @@ async function run(msg) {
   const ctx = {
     builder, input, params: msg.params || {}, rnd, best: bestOf, RDKit,
   };
+  /* Probes, the library and earlier designs are scored first, on the same
+     profile as everything else, and keep whatever their file said about them:
+     an imported measurement is not something to recalculate. */
+  const preloaded = [];
+  if (msg.preload && msg.preload.length) {
+    const given = new Map(msg.preload.map((r) => [r.smiles, r]));
+    const scored = await scoreBatch(msg.preload.map((r) => r.smiles));
+    for (const c of scored) {
+      const src = given.get(c.smiles);
+      if (!src) continue;
+      c.origin = src.origin;
+      Object.assign(c.props, src.props || {});
+      applyModel(c);
+      preloaded.push(c);
+    }
+    self.postMessage({
+      type: 'progress',
+      stage: `scored ${preloaded.length} from the probes and sets`,
+      scored: preloaded.length,
+      seconds: 0,
+    });
+  }
+
   const gen = strategy.run(ctx);
   let sendBack;
   let total = 0;
   /* every scored candidate is kept here as well as inside the strategy: a run
      that is stopped part-way never reaches the strategy's return value, and
      the work done so far should still come back */
-  const collected = [];
+  const collected = preloaded.slice();
   let step = gen.next();
   const started = Date.now();
   while (!step.done) {
@@ -395,7 +444,8 @@ async function run(msg) {
     const req = step.value || {};
     let scored = [];
     if (req.propose && req.propose.length) {
-      scored = scoreBatch(req.propose);
+      scored = await scoreBatch(req.propose);
+      for (const c of scored) if (!c.origin) c.origin = 'design';
       total += scored.length;
       collected.push(...scored);
     }
@@ -414,7 +464,10 @@ async function run(msg) {
     sendBack = scored;
     step = gen.next(sendBack);
   }
-  const returned = step.done && Array.isArray(step.value) ? step.value : collected;
+  /* a finished strategy returns its own population, which knows nothing of
+     the probes and sets: put them back in */
+  const produced = step.done && Array.isArray(step.value) ? step.value : collected;
+  const returned = preloaded.length ? preloaded.concat(produced) : produced;
   const seenSmiles = new Set();
   const all = returned.filter((c) => {
     if (!c || seenSmiles.has(c.smiles)) return false;
@@ -441,6 +494,7 @@ async function run(msg) {
       rank: c.rank,
       sd: c.sd,
       tier: c.tier,
+      origin: c.origin || 'design',
       refId: c.refId || null,
       outside: c.outside || null,
       molblock: c.molblock,
@@ -496,9 +550,36 @@ self.onmessage = async (event) => {
             : msg.model,
           settings: msg.settings || {},
         };
+        setWanted(msg.profile);
         const cands = msg.candidates.map((c) => applyModel(c));
         const ranked = Objectives.rankAll(cands, job.profile, job.model);
         self.postMessage({ type: 'rescored', results: ranked });
+        break;
+      }
+      case 'bench': {
+        /* How fast this machine is, measured rather than assumed: the
+           estimate on the run button is only worth having if it is about the
+           machine in front of the person. */
+        setWanted(msg.profile);
+        const probes = ['CCOc1ccccc1C(=O)N', 'CC(=O)Nc1ccc(O)cc1', 'Cc1ccccc1C(=O)O',
+          'CC(C)Cc1ccc(cc1)C(C)C(O)=O', 'COc1ccc2cc(ccc2c1)C(C)C(O)=O'];
+        /* warm up first: the first few calls pay for caches that the rest of
+           the run will not */
+        for (let i = 0; i < 12; i += 1) scoreSmiles(probes[i % probes.length]);
+        const t0 = Date.now();
+        let n = 0;
+        while (Date.now() - t0 < 350) {
+          scoreSmiles(probes[n % probes.length]);
+          n += 1;
+        }
+        const cheap = Math.max(50, Math.round(n / ((Date.now() - t0) / 1000)));
+        let shape = null;
+        if (reference) {
+          const s0 = Date.now();
+          shapeScore(probes[0], { nConfs: msg.nConfs || 3, seed: 42 });
+          shape = Math.max(0.2, 1000 / Math.max(1, Date.now() - s0));
+        }
+        self.postMessage({ type: 'bench', cheap, shape });
         break;
       }
       case 'models':

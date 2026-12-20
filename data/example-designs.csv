@@ -1,0 +1,8 @@
+# Designs made earlier, to bring back in alongside a new run. The two
+# measurement columns are invented.
+Name,SMILES,MW,measured_logD74,solubility_ugml
+D-001,Cc1ccc(S(=O)(=O)Nc2ccccc2C(=O)O)cc1,291.3,2.74,14.8
+D-002,Cc1ccc(S(=O)(=O)Nc2ccc(F)cc2C(=O)O)cc1,309.3,2.12,10.9
+D-003,COc1ccc(C(=O)Nc2ccccc2C(=O)O)cc1,271.3,2.65,9.0
+D-004,Cc1ccc(S(=O)(=O)N2CCN(c3ccccc3C(=O)O)CC2)cc1,360.4,3.36,23.3
+D-005,O=C(O)c1ccccc1NS(=O)(=O)c1ccc(Cl)cc1,311.7,2.82,10.9
