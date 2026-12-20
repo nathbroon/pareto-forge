@@ -60,18 +60,10 @@ const Viewers = (() => {
   let active = null;
   let hooks = {};
 
-  function init(dockEl, stripEl, handlers) {
-    dock = dockEl;
-    strip = stripEl;
+  /* Structure panels are panes on the desk, like the charts and the table;
+     the desk owns the layout and the frame. */
+  function init(handlers) {
     hooks = handlers || {};
-    let saved = 'grid';
-    try { saved = localStorage.getItem('edgeworth-layout') || 'grid'; } catch (err) { /* fine */ }
-    Windows.register(dock, {
-      child: '.panel',
-      handle: '.phead',
-      onChange: () => { if (hooks.onGeometry) hooks.onGeometry(); resizeAll(); },
-    });
-    setLayout(saved);
   }
 
   function bg() {
@@ -79,22 +71,9 @@ const Viewers = (() => {
       .getPropertyValue('--viewer-bg').trim() || '#0b0f14';
   }
 
-  function setLayout(mode) {
-    layout = mode;
-    dock.className = `dock ${mode}`;
-    try { localStorage.setItem('edgeworth-layout', mode); } catch (err) { /* fine */ }
-    Windows.sync(dock);
-    if (mode === 'tabs' && (!active || !panels.includes(active))) active = panels[0] || null;
-    panels.forEach((p) => {
-      p.el.classList.toggle('hidden', mode === 'tabs' && p !== active);
-    });
-    Windows.sync(dock);
-    renderStrip();
-    resizeAll();
-    if (hooks.onLayout) hooks.onLayout(mode);
-  }
+  function setLayout(mode) { Desk.setLayout(mode); }
 
-  function currentLayout() { return layout; }
+  function currentLayout() { return Desk.currentLayout(); }
 
   function resizeAll() {
     panels.forEach((p) => {
@@ -144,134 +123,70 @@ const Viewers = (() => {
   }
 
   function build(panel) {
-    const el = document.createElement('section');
-    el.className = 'panel';
-    el.dataset.id = panel.id;
-    el.innerHTML = `
-      <header class="phead" draggable="true">
-        <span class="pkind ${panel.kind}">${PANEL_KINDS[panel.kind].label} ${panel.n}</span>
-        <span class="pframe">${PANEL_KINDS[panel.kind].frame}</span>
-        <span class="pspace"></span>
-        <button class="pbtn" data-act="add" title="Add structures to this panel">add</button>
-        <button class="pbtn" data-act="style" title="Drawing style">sticks</button>
-        <button class="pbtn pico" data-act="hs" title="Show hydrogens">H</button>
-        <button class="pbtn" data-act="feat" title="Show the pharmacophore features">pharm</button>
-        <button class="pbtn" data-act="fit" title="Fit the view to what is shown">fit</button>
-        <button class="pbtn" data-act="left" title="Move this panel earlier">◀</button>
-        <button class="pbtn" data-act="right" title="Move this panel later">▶</button>
-        <button class="pbtn" data-act="pop" title="Open this panel in its own window">⇱</button>
-        <button class="pbtn" data-act="close" title="Close this panel">✕</button>
-      </header>
-      <div class="pbody"></div>
-      <div class="pnote"></div>
-      <div class="plist"></div>`;
-    UI.iconifyButtons(el, {
-      add: 'plus', style: 'sticks', feat: 'pharm', fit: 'fit',
-      left: 'prev', right: 'next', pop: 'undock', close: 'close',
+    const pane = Desk.add({
+      id: panel.id,
+      kind: 'structure',
+      icon: () => (panel.kind === 'poses' ? 'poses' : 'overlay'),
+      title: () => `${PANEL_KINDS[panel.kind].label} ${panel.n}`,
+      subtitle: () => {
+        if (panel.popup) return 'in its own window';
+        const shown = panel.items.filter((i) => i.visible && i.role === 'hit').length;
+        return shown ? `${shown} structure${shown === 1 ? '' : 's'}` : '';
+      },
+      menu: () => menuItems(panel),
+      onResize: () => {
+        if (panel.el && panel.viewer && !panel.popup) {
+          try { panel.viewer.resize(); panel.viewer.render(); } catch (err) { /* fine */ }
+        }
+      },
+      onClose: () => {
+        if (panel.ping) clearInterval(panel.ping);
+        if (panel.popup) { try { panel.popup.close(); } catch (err) { /* gone */ } }
+        if (panel.viewer) { try { panel.viewer.clear(); } catch (err) { /* gone */ } }
+        const at = panels.indexOf(panel);
+        if (at >= 0) panels.splice(at, 1);
+        if (active === panel) active = panels[0] || null;
+        if (hooks.onCount) hooks.onCount(panels.length);
+      },
     });
-    dock.appendChild(el);
-    panel.el = el;
-    el.addEventListener('pointerdown', () => focus(panel));
-
-    const act = (name, fn) => { el.querySelector(`[data-act=${name}]`).onclick = fn; };
-    act('close', () => close(panel));
-    act('fit', () => draw(panel));
-    act('style', (e) => {
-      const order = ['stick', 'line', 'sphere'];
-      panel.style = order[(order.indexOf(panel.style) + 1) % order.length];
-      const look = { stick: ['sticks', 'Drawing style: sticks'],
-        line: ['lines', 'Drawing style: lines'],
-        sphere: ['spheres', 'Drawing style: spheres'] }[panel.style];
-      UI.setButtonIcon(e.currentTarget, look[0], look[1]);
-      draw(panel);
-    });
-    act('hs', (e) => {
-      panel.showHs = !panel.showHs;
-      e.target.classList.toggle('on', panel.showHs);
-      draw(panel);
-    });
-    act('feat', (e) => {
-      panel.showFeat = !panel.showFeat;
-      e.target.classList.toggle('on', panel.showFeat);
-      draw(panel);
-    });
-    act('left', () => move(panel, -1));
-    act('right', () => move(panel, 1));
-    act('pop', () => (panel.popup ? redock(panel) : undock(panel)));
-    act('add', (e) => { if (hooks.onAdd) hooks.onAdd(panel, e.target); });
-
-    if (window.ResizeObserver) {
-      let pending = null;
-      const ro = new ResizeObserver(() => {
-        if (pending) cancelAnimationFrame(pending);
-        pending = requestAnimationFrame(() => {
-          pending = null;
-          if (panel.viewer && !panel.popup) {
-            try { panel.viewer.resize(); panel.viewer.render(); } catch (err) { /* fine */ }
-          }
-        });
-      });
-      ro.observe(el.querySelector('.pbody'));
-      panel.ro = ro;
-    }
-
-    /* drag one panel's header onto another to swap their places */
-    const head = el.querySelector('.phead');
-    head.addEventListener('dragstart', (e) => {
-      e.dataTransfer.setData('text/plain', panel.id);
-      el.classList.add('dragging');
-    });
-    head.addEventListener('dragend', () => el.classList.remove('dragging'));
-    el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('dragover'); });
-    el.addEventListener('dragleave', () => el.classList.remove('dragover'));
-    el.addEventListener('drop', (e) => {
-      e.preventDefault();
-      el.classList.remove('dragover');
-      const from = panels.find((p) => p.id === e.dataTransfer.getData('text/plain'));
-      if (!from || from === panel) return;
-      const a = panels.indexOf(from);
-      const b = panels.indexOf(panel);
-      panels[a] = panel;
-      panels[b] = from;
-      reflow();
-    });
+    panel.pane = pane;
+    panel.el = pane.el;
+    pane.body.innerHTML = '<div class="pviewer"></div><div class="pnote"></div><div class="plist"></div>';
   }
 
-  function reflow() {
-    panels.forEach((p) => dock.appendChild(p.el));
-    setLayout(layout);
+  /* Everything the panel used to carry as a row of buttons. */
+  function menuItems(panel) {
+    const styles = { stick: 'sticks', line: 'lines', sphere: 'spheres' };
+    return [
+      { label: 'Add structures…', icon: 'plus',
+        run: () => { if (hooks.onAdd) hooks.onAdd(panel, panel.el.querySelector('.ptype')); } },
+      { label: `Drawn as ${styles[panel.style]}`, icon: styles[panel.style], keepOpen: true,
+        run: () => {
+          const order = ['stick', 'line', 'sphere'];
+          panel.style = order[(order.indexOf(panel.style) + 1) % order.length];
+          draw(panel);
+        } },
+      { label: 'Hydrogens', check: () => panel.showHs, keepOpen: true,
+        run: () => { panel.showHs = !panel.showHs; draw(panel); } },
+      { label: 'Pharmacophore features', check: () => panel.showFeat, keepOpen: true,
+        run: () => { panel.showFeat = !panel.showFeat; draw(panel); } },
+      { label: 'Fit the view to what is shown', icon: 'fit', run: () => draw(panel) },
+      { sep: true },
+      { label: panel.popup ? 'Bring it back into the desk' : 'Open in its own window',
+        icon: 'undock', run: () => (panel.popup ? redock(panel) : undock(panel)) },
+    ];
   }
 
-  function move(panel, by) {
-    const at = panels.indexOf(panel);
-    const to = at + by;
-    if (to < 0 || to >= panels.length) return;
-    panels[at] = panels[to];
-    panels[to] = panel;
-    reflow();
-  }
+  function reflow() { Desk.reflow(); }
+
+  function move(panel, by) { Desk.move(panel.id, by); }
 
   function focus(panel) {
     panel.touched = Date.now();
-    panels.forEach((p) => p.el.classList.toggle('focused', p === panel));
-    if (layout === 'tabs' && panel !== active) {
-      active = panel;
-      setLayout(layout);
-    }
+    if (panel.pane) Desk.focus(panel.pane);
   }
 
-  function close(panel) {
-    if (panel.ro) panel.ro.disconnect();
-    if (panel.ping) clearInterval(panel.ping);
-    if (panel.popup) { try { panel.popup.close(); } catch (err) { /* gone */ } }
-    const at = panels.indexOf(panel);
-    if (at >= 0) panels.splice(at, 1);
-    if (panel.viewer) { try { panel.viewer.clear(); } catch (err) { /* gone */ } }
-    panel.el.remove();
-    if (active === panel) active = panels[0] || null;
-    setLayout(layout);
-    if (hooks.onCount) hooks.onCount(panels.length);
-  }
+  function close(panel) { Desk.close(panel.id); }
 
   function closeAll() {
     panels.slice().forEach(close);
@@ -314,7 +229,7 @@ const Viewers = (() => {
 
   function draw(panel) {
     if (panel.popup) { pushToPopup(panel); legend(panel); return; }
-    const body = panel.el.querySelector('.pbody');
+    const body = panel.el.querySelector(".pviewer");
     if (!panel.viewer) {
       panel.viewer = $3Dmol.createViewer(body, { backgroundColor: bg() });
     }
@@ -424,7 +339,7 @@ const Viewers = (() => {
       row.className = `pitem${item.visible ? '' : ' off'}`;
       row.innerHTML = `<i class="pdot" style="background:${item.colour.hex}"></i>
         <span class="plabel">${item.label}</span>
-        <span class="psub">${item.sub || ''}</span>
+        <span class="pisub">${item.sub || ''}</span>
         <button class="px" title="Remove from this panel">✕</button>`;
       row.onclick = (e) => {
         if (e.target.closest('.px')) return;
@@ -439,20 +354,7 @@ const Viewers = (() => {
     });
   }
 
-  function renderStrip() {
-    if (!strip) return;
-    const show = layout === 'tabs' && panels.length > 0;
-    strip.hidden = !show;
-    strip.innerHTML = '';
-    if (!show) return;
-    panels.forEach((p) => {
-      const b = document.createElement('button');
-      b.className = `ptab${p === active ? ' on' : ''}`;
-      b.textContent = `${PANEL_KINDS[p.kind].label} ${p.n}`;
-      b.onclick = () => { active = p; setLayout(layout); };
-      strip.appendChild(b);
-    });
-  }
+  function renderStrip() { /* the desk draws the tab strip for every pane */ }
 
   /* --------------------------------------------------------- undocking */
 
@@ -468,12 +370,10 @@ const Viewers = (() => {
     }
     panel.popup = w;
     panel.el.classList.add('popped');
-    const btn = panel.el.querySelector('[data-act=pop]');
-    btn.textContent = '⇲';
-    btn.title = 'Bring this panel back into the page';
+    Desk.refresh(panel.id);
     if (panel.viewer) { try { panel.viewer.clear(); } catch (err) { /* fine */ } }
     panel.viewer = null;
-    panel.el.querySelector('.pbody').innerHTML = '';
+    panel.el.querySelector(".pviewer").innerHTML = '';
     legend(panel);
     panel.ping = setInterval(() => {
       if (!panel.popup || panel.popup.closed) redock(panel);
@@ -510,9 +410,7 @@ const Viewers = (() => {
     panel.popup = null;
     if (!panel.el) return;
     panel.el.classList.remove('popped');
-    const btn = panel.el.querySelector('[data-act=pop]');
-    btn.textContent = '⇱';
-    btn.title = 'Open this panel in its own window';
+    Desk.refresh(panel.id);
     draw(panel);
   }
 

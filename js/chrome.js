@@ -98,23 +98,40 @@ function buildChrome(a) {
   ]);
   $('#btnDockStop').hidden = true;
 
-  /* ------------------------------------------------- views bar */
+  /* ---------------------------------------------------- the desk bar */
 
-  fill('#viewbar', [
-    label('Views'),
-    iconButton('scatter', 'Add a scatter plot', { id: 'btnChartScatter', onClick: () => a.addChart('scatter') }),
-    iconButton('histogram', 'Add a histogram', { id: 'btnChartHist', onClick: () => a.addChart('histogram') }),
-    iconButton('box', 'Add a box plot', { id: 'btnChartBox', onClick: () => a.addChart('box') }),
-    iconButton('parallel', 'Add a profile plot', { id: 'btnChartProfile', onClick: () => a.addChart('parallel') }),
-    iconButton('modelfit', 'Add a model fit plot', { id: 'btnChartModel', onClick: () => a.addChart('model') }),
+  /* One bar over one desk. Adding a pane is a single button with a menu
+     behind it, because there are eight kinds and eight icons in a row is a
+     wall rather than a choice. */
+  fill('#deskbar', [
+    iconButton('plus', 'Add a pane', {
+      id: 'btnAddPane', text: 'Add', onClick: (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        UI.popupMenu(r.left, r.bottom + 4, [
+          { head: true, label: 'Charts' },
+          { label: 'Scatter', icon: 'scatter', run: () => a.addChart('scatter') },
+          { label: 'Histogram', icon: 'histogram', run: () => a.addChart('histogram') },
+          { label: 'Box and whisker', icon: 'box', run: () => a.addChart('box') },
+          { label: 'Profile across objectives', icon: 'parallel', run: () => a.addChart('parallel') },
+          { label: 'Model fit', icon: 'modelfit', run: () => a.addChart('model') },
+          { sep: true },
+          { head: true, label: 'Structures' },
+          { label: 'Shape overlay', icon: 'overlay', run: () => a.addPanel('overlay') },
+          { label: 'Docked poses', icon: 'poses', run: () => a.addPanel('poses') },
+          { sep: true },
+          { label: 'Hits table', icon: 'table', run: () => a.addTable() },
+        ]);
+      },
+    }),
     sep(),
-    segment('chartLayoutSeg', [
+    segment('deskLayoutSeg', [
       { icon: 'grid', label: 'Tile in a grid', value: 'grid' },
       { icon: 'rows', label: 'One per row', value: 'rows' },
       { icon: 'cols', label: 'One per column', value: 'cols' },
+      { icon: 'tabs', label: 'One at a time', value: 'tabs' },
       { icon: 'free', label: 'Free layout — drag and resize', value: 'free' },
-    ], a.chartLayout),
-    iconButton('tidy', 'Tidy the free layout', { id: 'btnTidyCharts', onClick: () => a.tidy('charts') }),
+    ], a.deskLayout),
+    iconButton('tidy', 'Tidy the free layout', { id: 'btnTidy', key: '⌘J', onClick: () => a.tidy() }),
     spacer(),
     label('', 'selInfo'),
     iconButton('keep', 'Keep only the selected candidates', { id: 'btnSelOnly' }),
@@ -122,42 +139,6 @@ function buildChrome(a) {
   ]);
   $('#btnSelOnly').hidden = true;
   $('#btnSelClear').hidden = true;
-
-  /* -------------------------------------------- structures bar */
-
-  fill('#structbar', [
-    label('Structures'),
-    iconButton('overlay', 'Add a shape overlay panel', { id: 'btnPanelOverlay' }),
-    iconButton('poses', 'Add a docked poses panel', { id: 'btnPanelPoses' }),
-    sep(),
-    segment('layoutSeg', [
-      { icon: 'grid', label: 'Tile in a grid', value: 'grid' },
-      { icon: 'rows', label: 'One per row', value: 'rows' },
-      { icon: 'cols', label: 'One per column', value: 'cols' },
-      { icon: 'tabs', label: 'One at a time', value: 'tabs' },
-      { icon: 'free', label: 'Free layout — drag and resize', value: 'free' },
-    ], a.panelLayout),
-    iconButton('tidy', 'Tidy the free layout', { id: 'btnTidyPanels', onClick: () => a.tidy('panels') }),
-    spacer(),
-    label('', 'dockCount'),
-    iconButton('close', 'Close every structure panel', { id: 'btnPanelClose' }),
-  ]);
-  $('#btnPanelClose').hidden = true;
-
-  /* -------------------------------------------------- table bar */
-
-  const modes = document.createElement('span');
-  modes.className = 'iseg';
-  modes.id = 'tableModeSeg';
-  for (const m of [{ v: 'table', i: 'table', t: 'One row per hit' },
-                   { v: 'series', i: 'series', t: 'Group by scaffold, as a series' }]) {
-    const b = iconButton(m.i, m.t, {});
-    b.dataset.mode = m.v;
-    if (m.v === 'table') b.classList.add('on');
-    modes.append(b);
-  }
-  fill('#tablebar', [label('Hits'), modes, spacer(), label('', 'tableCount'),
-    iconButton('export', 'Export the hits', { id: 'btnExport', onClick: (e) => a.exportMenu(e) })]);
 
   /* ------------------------------------------------ header tools */
 
@@ -169,10 +150,14 @@ function buildChrome(a) {
 
   /* --------------------------------------------------- menu bar */
 
-  const layoutItems = (which, opts) => opts.map((o) => ({
+  const layoutItems = [
+    { label: 'Grid', value: 'grid' }, { label: 'Rows', value: 'rows' },
+    { label: 'Columns', value: 'cols' }, { label: 'One at a time', value: 'tabs' },
+    { label: 'Free windows', value: 'free' },
+  ].map((o) => ({
     label: o.label,
-    radio: () => a.layoutOf(which) === o.value,
-    run: () => (which === 'charts' ? a.chartLayout(o.value) : a.panelLayout(o.value)),
+    radio: () => a.deskLayoutIs(o.value),
+    run: () => a.deskLayout(o.value),
   }));
 
   menuBar($('#mbar'), [
@@ -241,32 +226,22 @@ function buildChrome(a) {
     },
     {
       label: 'Views',
-      tip: 'Charts, structure panels and how they are arranged',
+      tip: 'Panes on the desk and how they are arranged',
       items: () => [
-        { head: true, label: 'Add a chart' },
+        { head: true, label: 'Add a pane' },
         { label: 'Scatter', icon: 'scatter', run: () => a.addChart('scatter') },
         { label: 'Histogram', icon: 'histogram', run: () => a.addChart('histogram') },
         { label: 'Box and whisker', icon: 'box', run: () => a.addChart('box') },
         { label: 'Profile across objectives', icon: 'parallel', run: () => a.addChart('parallel') },
         { label: 'Model fit', icon: 'modelfit', run: () => a.addChart('model') },
-        { sep: true },
-        { head: true, label: 'Add a structure panel' },
         { label: 'Shape overlay', icon: 'overlay', run: () => a.addPanel('overlay') },
         { label: 'Docked poses', icon: 'poses', run: () => a.addPanel('poses') },
+        { label: 'Hits table', icon: 'table', run: () => a.addTable() },
         { sep: true },
-        { head: true, label: 'Chart layout' },
-        ...layoutItems('charts', [
-          { label: 'Grid', value: 'grid' }, { label: 'Rows', value: 'rows' },
-          { label: 'Columns', value: 'cols' }, { label: 'Free windows', value: 'free' },
-        ]),
-        { head: true, label: 'Structure layout' },
-        ...layoutItems('panels', [
-          { label: 'Grid', value: 'grid' }, { label: 'Rows', value: 'rows' },
-          { label: 'Columns', value: 'cols' }, { label: 'One at a time', value: 'tabs' },
-          { label: 'Free windows', value: 'free' },
-        ]),
+        { head: true, label: 'Layout' },
+        ...layoutItems,
         { sep: true },
-        { label: 'Tidy the free windows', icon: 'tidy', key: '⌘J', run: () => a.tidy('all') },
+        { label: 'Tidy the free windows', icon: 'tidy', key: '⌘J', run: () => a.tidy() },
         { label: 'Reset the layout', icon: 'fresh', run: a.resetLayout },
         { sep: true },
         { label: 'Colour the charts by…', icon: 'palette', run: a.colourMenu },

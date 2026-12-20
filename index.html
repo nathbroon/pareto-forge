@@ -85,59 +85,74 @@
   .rail{background:var(--rail);border-right:1px solid var(--line);display:flex;
         flex-direction:column;min-height:0}
   .railscroll{overflow-y:auto;padding:14px 14px 4px;flex:1;min-height:0}
-  /* a column, not a grid: the structure dock comes and goes, and a flex column
-     reflows when it does instead of leaving an empty track behind */
   .work{display:flex;flex-direction:column;min-height:0;position:relative}
-  .viewwrap{flex:0 0 var(--view-size,38%);display:flex;flex-direction:column;min-height:0}
-  .work>.gutter.h{flex:none;height:6px}
-  .dockwrap{flex:0 0 var(--dock-size,30%);display:flex;flex-direction:column;min-height:0}
-  .dockwrap.collapsed{flex:0 0 auto}
-  .dockwrap.collapsed .dock{display:none}
-  .dockwrap:not(.collapsed) .dockempty{display:none}
-  .dockempty{margin:0;padding:9px 12px;font-size:11.5px;color:var(--dim)}
-  .dockempty b{color:var(--ink2)}
-  .tablewrap{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+  .deskwrap{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+  .deskempty{margin:0;padding:9px 12px;font-size:11.5px;color:var(--dim)}
+  .deskempty b{color:var(--ink2)}
   .tablescroll{flex:1 1 auto;overflow:auto;min-height:0}
-  .tablebar{display:flex;align-items:center;gap:8px;padding:5px 10px;background:var(--rail);
-            border-top:1px solid var(--line);border-bottom:1px solid var(--line);flex:none}
-  .tablebar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.09em;
-                 color:var(--ink2);font-weight:650}
-  .tablebar .sp{flex:1}
   .booting{font-size:11.5px;color:var(--dim)}
   .linklike{background:none;border:none;color:var(--accent);cursor:pointer;font-size:11.5px;
             padding:0;text-decoration:underline}
   .selinfo{font-size:11.5px;color:var(--accent)}
 
+  /* --------------------------------------------------------------- desk */
+  /* One host for every pane. The layout classes care about panes, not about
+     what is inside them, so a chart, a structure viewer and the hits table
+     tile together and move together. */
+  .desk{flex:1;min-height:0;overflow:auto;padding:8px;display:grid;gap:8px;
+        align-content:stretch}
+  .desk.grid{grid-template-columns:repeat(auto-fit,minmax(360px,1fr))}
+  .desk.rows{grid-template-columns:1fr}
+  .desk.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:1fr}
+  .desk.tabs{grid-template-columns:1fr;grid-template-rows:1fr}
+  .pane{display:flex;flex-direction:column;min-height:260px;min-width:0;
+        background:var(--card);border:1px solid var(--line);border-radius:11px;
+        overflow:hidden;container-type:inline-size}
+  .pane.hidden{display:none}
+  .pane.dragging{opacity:.45}
+  .pane.dragover{border-color:var(--cool)}
+  .pane.active{border-color:var(--line2)}
+  /* the table has a dozen columns; in a grid it gets two tracks where there
+     is room for them */
+  .pane.table{min-height:200px}
+  .desk.grid>.pane.table{grid-column:span 2}
+  .pane>header{display:flex;align-items:center;gap:7px;padding:4px 6px 4px 7px;
+        background:var(--rail);border-bottom:1px solid var(--line);flex:none;min-height:28px}
+  .ptitle{font-size:11.5px;color:var(--ink);white-space:nowrap;overflow:hidden;
+        text-overflow:ellipsis;font-weight:550}
+  .psub{font-size:10.5px;color:var(--dim);white-space:nowrap;flex:none}
+  .pane>header .pspace{flex:1}
+  .pico{display:inline-flex;align-items:center;justify-content:center;padding:3px;
+        border-radius:6px;background:transparent;border:1px solid transparent;
+        color:var(--ink2);cursor:pointer;line-height:0;flex:none}
+  .pico:hover{background:var(--hover);color:var(--ink)}
+  .ptype{color:var(--accent)}
+  /* the two buttons on the right stay out of the way until the pointer or the
+     keyboard comes near the pane */
+  .pmore,.pclose{opacity:0;transition:opacity .12s}
+  .pane:hover .pmore,.pane:hover .pclose,
+  .pane:focus-within .pmore,.pane:focus-within .pclose{opacity:1}
+  .pbody{flex:1;min-height:0;position:relative;overflow:hidden;display:flex;
+         flex-direction:column}
+
   /* ------------------------------------------------------------- charts */
-  .viewdock{flex:1;min-height:0;overflow:auto;padding:8px;display:grid;gap:8px}
-  .viewdock.grid{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
-  .viewdock.rows{grid-template-columns:1fr}
-  .viewdock.cols{grid-auto-flow:column;grid-auto-columns:minmax(340px,1fr);grid-template-rows:1fr}
-  .chart{display:flex;flex-direction:column;min-height:270px;min-width:0;background:var(--card);
-         border:1px solid var(--line);border-radius:11px;overflow:hidden;
-         container-type:inline-size}
-  /* a grid, not a wrapping flex row: with three cells the row grows to fit
-     whatever the axis controls need, so a narrow chart pushes its header taller
-     instead of spilling its buttons over the plot */
-  .chead{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
-         gap:6px;padding:5px 7px;background:var(--rail);
-         border-bottom:1px solid var(--line);flex:none}
-  .chead select{width:auto;max-width:136px;padding:2px 6px;font-size:11px;
-                border-radius:6px;text-overflow:ellipsis}
-  .ctype{font-weight:650}
-  .caxes{display:flex;gap:4px;flex-wrap:wrap}
-  .cspace{flex:1}
-  .cgroup{display:flex;align-items:center;gap:4px;justify-self:end}
-  .caxes{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0}
-  .ccount{font-size:10.5px;color:var(--dim);white-space:nowrap}
-  /* a narrow chart drops the count and its buttons onto their own line rather
-     than squeezing the axis controls into a column */
-  @container (max-width: 560px){
-    .chead{grid-template-columns:auto minmax(0,1fr)}
-    .cgroup{grid-column:1 / -1}
-  }
+
   .cbody{flex:1;min-height:0;position:relative;overflow:hidden}
   .cbody canvas{display:block;width:100%;height:100%;cursor:crosshair}
+  /* The legend sits under the plot, not on it. A box floating over the data
+     hides the very points it is describing, and reserving a column for it on
+     the right wasted a tenth of every chart. */
+  .plegend{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;
+           padding:4px 9px 6px;border-top:1px solid var(--line);background:var(--card)}
+  .plegend .lkey{font-size:10px;color:var(--dim);text-transform:uppercase;
+                 letter-spacing:.07em;margin-right:2px}
+  .plegend button{display:inline-flex;align-items:center;gap:5px;background:none;border:0;
+                  padding:1px 3px;border-radius:5px;font-size:10.5px;color:var(--ink2);
+                  cursor:pointer}
+  .plegend button:hover{background:var(--hover);color:var(--ink)}
+  .plegend button.off{opacity:.4}
+  .plegend i{width:9px;height:9px;border-radius:2.5px;flex:none}
+  .plegend .ramp{width:74px;height:9px;border-radius:3px;flex:none}
   .ctip{position:absolute;pointer-events:none;background:var(--glass);border:1px solid var(--line2);
         border-radius:7px;padding:5px 8px;font-size:11px;color:var(--ink);line-height:1.45;
         white-space:nowrap;z-index:5}
@@ -266,59 +281,29 @@
   .rgcard .t{font-size:11.5px;color:var(--ink2);margin-top:5px}
   .rgcard .s{font-size:11px;color:var(--dim);font-family:var(--mono)}
 
-  /* ------------------------------------------------------ structure dock */
-  .dockwrap{display:flex;flex-direction:column;min-height:0;background:var(--bg);
-            border-top:1px solid var(--line)}
+  /* -------------------------------------------------- structure panes */
   .dockbar{display:flex;align-items:center;gap:6px;padding:5px 10px;background:var(--rail);
            border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap}
   .dockbar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.09em;
                 color:var(--ink2);font-weight:650}
   .dockbar .sp{flex:1}
-  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-  .seg button{background:transparent;border:none;padding:4px 9px;font-size:11.5px;
-              color:var(--dim);cursor:pointer}
-  .seg button+button{border-left:1px solid var(--line)}
-  .seg button.on{background:var(--accent-dk);color:var(--accent)}
-  .pstrip{display:flex;gap:4px;padding:5px 10px 0;flex:none;flex-wrap:wrap}
-  .ptab{background:var(--card);border:1px solid var(--line);border-radius:7px;
-        padding:3px 10px;font-size:11.5px;color:var(--dim);cursor:pointer}
-  .ptab.on{border-color:var(--accent);color:var(--accent)}
-  .dock{flex:1;min-height:0;overflow:auto;padding:8px;display:grid;gap:8px;
-        align-content:stretch}
-  .dock.grid{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
-  .dock.rows{grid-template-columns:1fr}
-  .dock.cols{grid-auto-flow:column;grid-auto-columns:minmax(300px,1fr);grid-template-rows:1fr}
-  .dock.tabs{grid-template-columns:1fr;grid-template-rows:1fr}
-  /* a panel is mostly viewer: the key and the controls take what is left,
-     and the dock scrolls rather than squashing the picture */
-  .panel{display:flex;flex-direction:column;min-height:270px;min-width:0;
-         background:var(--card);border:1px solid var(--line);border-radius:11px;
-         overflow:hidden}
-  .panel.focused{border-color:var(--accent)}
-  .panel.hidden{display:none}
-  .panel.dragging{opacity:.45}
-  .panel.dragover{border-color:var(--cool)}
-  .panel.popped .pbody{background:repeating-linear-gradient(45deg,transparent,
+  .pstrip{display:flex;gap:4px;padding:6px 10px 0;flex:none;flex-wrap:wrap}
+  .pstrip .chip{display:inline-flex;align-items:center;gap:5px;background:var(--card);
+        border:1px solid var(--line);border-radius:7px;padding:3px 9px;font-size:11.5px;
+        color:var(--dim);cursor:pointer;line-height:1.3}
+  .pstrip .chip.on{border-color:var(--accent);color:var(--accent)}
+  .pane.popped .pviewer{background:repeating-linear-gradient(45deg,transparent,
         transparent 9px,var(--card2) 9px,var(--card2) 18px)}
-  .phead{display:flex;align-items:center;gap:6px;padding:5px 7px;background:var(--rail);
-         border-bottom:1px solid var(--line);flex:none;cursor:grab;user-select:none}
-  .pkind{font-size:11px;font-weight:650;padding:2px 8px;border-radius:999px;
-         background:var(--accent-dk);color:var(--accent);white-space:nowrap}
-  .pkind.poses{background:#17313a;color:var(--cool)}
-  :root[data-theme=light] .pkind.poses{background:#d6f0ee}
-  .pframe{font-size:10.5px;color:var(--dim);white-space:nowrap;overflow:hidden;
-          text-overflow:ellipsis}
-  .pspace{flex:1}
   .pbtn{background:transparent;border:1px solid var(--line);border-radius:6px;
         padding:1px 6px;font-size:10.5px;color:var(--ink2);cursor:pointer}
   .pbtn:hover{border-color:var(--line2);color:var(--ink)}
   .pbtn.on{border-color:var(--accent);color:var(--accent)}
-  .pbody{flex:1 1 auto;min-height:170px;position:relative}
+  .pviewer{flex:1 1 auto;min-height:150px;position:relative}
   .pnote{flex:none;padding:8px 10px;font-size:11.5px;color:var(--dim);line-height:1.5;
          border-top:1px solid var(--line)}
-  /* an empty panel is all explanation: the viewer would only be blank space */
-  .panel.bare .pbody{display:none}
-  .panel.bare .pnote{flex:1;display:grid;place-items:center;text-align:center;
+  /* an empty pane is all explanation: the viewer would only be blank space */
+  .pane.bare .pviewer{display:none}
+  .pane.bare .pnote{flex:1;display:grid;place-items:center;text-align:center;
                      padding:18px 22px;border-top:none;font-size:12px}
   .pnote b{color:var(--ink2)}
   .plist{flex:0 1 auto;max-height:30%;overflow-y:auto;border-top:1px solid var(--line);
@@ -334,7 +319,7 @@
   .pitem.off{opacity:.42}
   .pdot{width:9px;height:9px;border-radius:50%;flex:none}
   .plabel{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .psub{color:var(--dim);font-size:10.5px;margin-left:auto;white-space:nowrap}
+  .pisub{color:var(--dim);font-size:10.5px;margin-left:auto;white-space:nowrap}
   .px{background:none;border:none;color:var(--dim);cursor:pointer;font-size:11px;padding:0 2px}
   .px:hover{color:var(--bad)}
   td.acts{white-space:nowrap}
@@ -418,17 +403,16 @@
          color:var(--dim)}
 
   /* --------------------------------------------- free-form windows */
-  /* A dock in free mode is a desk: panels are positioned, stack, and can be
-     dragged and resized. Tiled modes keep using the flex/grid rules above. */
-  .dock.free,.viewdock.free{position:relative;display:block;overflow:hidden}
-  .dock.free>.panel,.viewdock.free>.chart{position:absolute;margin:0;
-        box-shadow:0 6px 22px #0000004d;border-radius:var(--r);overflow:hidden}
-  :root[data-theme=light] .dock.free>.panel,
-  :root[data-theme=light] .viewdock.free>.chart{box-shadow:0 6px 22px #0f172a26}
-  .dock.free>.panel.active,.viewdock.free>.chart.active{border-color:var(--line2)}
-  .dock.free>.panel>.phead,.viewdock.free>.chart>.chead{cursor:move;user-select:none}
-  .dock.free>.panel.rolled>.pbody,.viewdock.free>.chart.rolled>.cbody{display:none}
-  .dock.free>.panel.rolled,.viewdock.free>.chart.rolled{height:auto !important}
+  /* In free mode the desk is a small desktop: panes are positioned, stack,
+     and can be dragged and resized. The tiled modes use the grid above. */
+  .desk.free{position:relative;display:block;overflow:hidden}
+  .desk.free>.pane{position:absolute;margin:0;box-shadow:0 6px 22px #0000004d;
+        border-radius:var(--r);overflow:hidden}
+  :root[data-theme=light] .desk.free>.pane{box-shadow:0 6px 22px #0f172a26}
+  .desk.free>.pane.active{border-color:var(--line2)}
+  .desk.free>.pane>header{cursor:move;user-select:none}
+  .desk.free>.pane.rolled>.pbody{display:none}
+  .desk.free>.pane.rolled{height:auto !important}
   .rz{position:absolute;z-index:3}
   .rz.e{top:0;right:0;width:7px;height:100%;cursor:ew-resize}
   .rz.s{left:0;bottom:0;height:7px;width:100%;cursor:ns-resize}
@@ -468,8 +452,8 @@
   .dockbar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
         margin-right:2px}
   .dockbar .sp{flex:1}
-  .dock.free.dragging,.viewdock.free.dragging{cursor:default}
-  .dock.free.dragging *,.viewdock.free.dragging *{user-select:none}
+  .desk.free.dragging{cursor:default}
+  .desk.free.dragging *{user-select:none}
   .pbtn.pico{padding:3px 5px;line-height:0;display:inline-flex;align-items:center}
   .pbtn.ctype{padding:3px 5px;line-height:0;display:inline-flex;align-items:center;
         color:var(--accent)}
@@ -586,33 +570,12 @@
 
   <main class="work" id="work">
 
-    <!-- views: charts, all sharing one selection -->
-    <section class="viewwrap">
-      <div class="dockbar" id="viewbar"></div>
-      <div class="viewdock grid" id="viewdock"></div>
-    </section>
-
-    <div class="gutter h" id="gutterH"></div>
-
-    <!-- structures: shape overlays and docked poses -->
-    <section class="dockwrap" id="dockwrap">
-      <div class="dockbar" id="structbar"></div>
+    <!-- one desk: charts, structures and the hits table are all panes on it -->
+    <section class="deskwrap">
+      <div class="dockbar" id="deskbar"></div>
       <div class="pstrip" id="pstrip" hidden></div>
-      <div class="dock grid" id="dock"></div>
-      <p class="dockempty" id="dockEmpty">Open a <b>shape overlay</b> or <b>docked poses</b>
-        panel above, or use the <b>3D</b> and <b>dock</b> buttons on any row of the table.</p>
-    </section>
-
-    <div class="gutter h" id="gutterD"></div>
-
-    <section class="tablewrap" id="tablewrap">
-      <div class="tablebar" id="tablebar"></div>
-      <div class="tablescroll" id="tablescroll">
-        <div class="empty" id="emptyNote">Nothing yet.<br>
-          Give it a starting point, pick a search space and a profile, then press Design.</div>
-        <table id="table" hidden><thead id="thead"></thead><tbody id="tbody"></tbody></table>
-        <div id="rgroups" hidden></div>
-      </div>
+      <div class="desk grid" id="desk"></div>
+      <p class="deskempty" id="deskEmpty" hidden></p>
     </section>
   </main>
 </div>
@@ -655,6 +618,7 @@
 <script src="js/ui.js"></script>
 <script src="js/chrome.js"></script>
 <script src="js/windows.js"></script>
+<script src="js/desk.js"></script>
 <script src="js/qsar.js"></script>
 <script src="js/train.js"></script>
 <script src="js/models.js"></script>

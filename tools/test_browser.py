@@ -83,7 +83,7 @@ def main():
                                timeout=240000)
         rows = page.eval_on_selector_all('#tbody tr', 'els => els.length')
         check('the table filled', rows > 5, f'{rows} rows')
-        count = page.eval_on_selector('#tableCount', 'e => e.textContent')
+        count = page.eval_on_selector('.pane.table .psub', 'e => e.textContent')
         check('the hits are counted', any(ch.isdigit() for ch in count), count)
         first = page.eval_on_selector('#tbody tr td:nth-child(2) svg', 'el => el.outerHTML.length',
                                       strict=False)
@@ -139,23 +139,23 @@ def main():
         page.click('#tbody tr:nth-child(1) .rowbtn')
         page.wait_for_timeout(2500)
         panel = page.evaluate("""() => {
-            const p = document.querySelector('.panel');
+            const p = document.querySelector('.pane.structure');
             return {
-                dock: !document.querySelector('#dockwrap').hidden,
-                panels: document.querySelectorAll('.panel').length,
-                kind: p ? p.querySelector('.pkind').textContent.trim() : '',
-                items: document.querySelectorAll('.panel .pitem').length,
-                canvas: document.querySelectorAll('.panel canvas').length,
+                dock: !!document.querySelector('#desk'),
+                panels: document.querySelectorAll('.pane.structure').length,
+                kind: p ? p.querySelector('.ptitle').textContent.trim() : '',
+                items: document.querySelectorAll('.pane.structure .pitem').length,
+                canvas: document.querySelectorAll('.pane.structure canvas').length,
             };
         }""")
-        check('the 3D button opens a panel in the dock',
+        check('the 3D button opens a structure pane on the desk',
               panel['dock'] and panel['panels'] == 1, panel)
-        check('the panel says what kind it is', 'Shape overlay' in panel['kind'], panel['kind'])
+        check('the pane says what it is showing', 'Shape overlay' in panel['kind'], panel['kind'])
         check('it lists the query and the structure', panel['items'] == 2, panel)
         check('it has a viewer', panel['canvas'] > 0, panel)
 
         # the only check that matters: are the structures actually on screen?
-        box = page.eval_on_selector('.panel .pbody', 'e => { const r = e.getBoundingClientRect();'
+        box = page.eval_on_selector('.pane.structure .pviewer', 'e => { const r = e.getBoundingClientRect();'
                                     ' return {x: r.x, y: r.y, width: r.width, height: r.height}; }')
         page.screenshot(path='/tmp/pf_panel.png', clip=box)
         try:
@@ -171,36 +171,37 @@ def main():
         check('the viewer gets most of the panel, not a sliver',
               box['height'] > 150, box)
 
-        page.click('.panel [data-act=feat]')
+        page.evaluate("() => { const p = Viewers.list()[0]; p.showFeat = true; Viewers.draw(p); }")
         page.wait_for_timeout(1500)
-        key = page.eval_on_selector_all('.panel .pfeat span', 'e => e.map((x) => x.textContent)')
+        key = page.eval_on_selector_all('.pane.structure .pfeat span', 'e => e.map((x) => x.textContent)')
         check('the pharmacophore key appears with the features', len(key) >= 2, key)
 
         page.click('#tbody tr:nth-child(2) .rowbtn')
         page.wait_for_timeout(1500)
         check('a second structure joins the same panel',
-              page.eval_on_selector_all('.panel .pitem', 'e => e.length') == 3)
+              page.eval_on_selector_all('.pane.structure .pitem', 'e => e.length') == 3)
 
         print('\nrearranging')
-        page.click('#btnPanelOverlay')
+        page.evaluate("() => Viewers.open('overlay')")
         page.wait_for_timeout(1200)
-        check('a second panel opens', page.eval_on_selector_all('.panel', 'e => e.length') == 2)
-        first = page.eval_on_selector('.panel .pkind', 'e => e.textContent')
-        page.click('.panel:nth-child(2) [data-act=left]')
+        check('a second panel opens', page.eval_on_selector_all('.pane.structure', 'e => e.length') == 2)
+        first = page.eval_on_selector('.pane.structure .ptitle', 'e => e.textContent')
+        page.evaluate("() => { const ids = Desk.order().filter((i) => i.startsWith('p'));"
+                      " Desk.move(ids[1], -1); }")
         page.wait_for_timeout(400)
         check('panels can be reordered',
-              page.eval_on_selector('.panel .pkind', 'e => e.textContent') != first)
-        page.click('#layoutSeg button[data-layout=tabs]')
+              page.eval_on_selector('.pane.structure .ptitle', 'e => e.textContent') != first)
+        page.click('#deskLayoutSeg [data-layout=tabs]')
         page.wait_for_timeout(400)
-        check('one-at-a-time mode shows a tab strip',
+        check('one-at-a-time mode shows a tab strip for every pane',
               not page.eval_on_selector('#pstrip', 'e => e.hidden')
-              and page.eval_on_selector_all('.ptab', 'e => e.length') == 2)
-        page.click('#layoutSeg button[data-layout=grid]')
+              and page.eval_on_selector_all('#pstrip .chip', 'e => e.length') >= 3)
+        page.click('#deskLayoutSeg [data-layout=grid]')
         page.wait_for_timeout(300)
 
         print('\nundocking')
         with context.expect_page() as popped:
-            page.click('.panel [data-act=pop]')
+            page.evaluate("() => Viewers.undock(Viewers.list()[0])")
         popup = popped.value
         popup.wait_for_load_state()
         popup.wait_for_timeout(2500)
@@ -210,12 +211,12 @@ def main():
         popup.close()
         page.wait_for_timeout(1500)
         check('closing it brings the panel back',
-              page.eval_on_selector_all('.panel canvas', 'e => e.length') >= 1)
-        page.click('#btnPanelClose')
+              page.eval_on_selector_all('.pane.structure canvas', 'e => e.length') >= 1)
+        page.evaluate("() => Viewers.closeAll()")
         page.wait_for_timeout(400)
-        check('close all clears the dock, leaving its bar in reach',
-              page.eval_on_selector_all('.panel', 'e => e.length') == 0
-              and page.eval_on_selector('#dockwrap', 'e => e.classList.contains("collapsed")'))
+        check('closing them leaves the other panes in place',
+              page.eval_on_selector_all('.pane.structure', 'e => e.length') == 0
+              and page.eval_on_selector_all('.pane', 'e => e.length') >= 2)
 
         print('\ndocked poses come back as something a viewer can draw')
         sample = ('MODEL 1\n'
@@ -250,17 +251,16 @@ def main():
         check('the viewer draws every atom of it', pose['drawn'] == 4, pose['drawn'])
 
         print('\nviews: charts that share one selection')
-        page.click('#btnChartHist')
-        page.click('#btnChartBox')
-        page.click('#btnChartProfile')
+        page.evaluate("""() => { Charts.open('histogram', {x: 'score'});
+            Charts.open('box', {x: 'clogp', split: 'front'}); Charts.open('parallel'); }""")
         page.wait_for_timeout(1800)
         check('four kinds of chart can be open at once',
-              page.eval_on_selector_all('.chart', 'e => e.length') == 4)
-        counts = page.eval_on_selector_all('.chart .ccount', 'e => e.map((x) => x.textContent)')
-        check('each chart says how many candidates it is showing',
-              all('candidates' in c for c in counts), counts)
+              page.eval_on_selector_all('.pane.chart', 'e => e.length') == 4)
+        counts = page.eval_on_selector_all('.pane.chart .psub', 'e => e.map((x) => x.textContent)')
+        check('each pane says how many candidates it is showing',
+              all(c and c[0].isdigit() for c in counts), counts)
 
-        box = page.eval_on_selector('.chart .cbody', 'e => { const r = e.getBoundingClientRect();'
+        box = page.eval_on_selector('.pane.chart .cbody', 'e => { const r = e.getBoundingClientRect();'
                                     ' return {x: r.x, y: r.y, w: r.width, h: r.height}; }')
         page.mouse.move(box['x'] + 70, box['y'] + 30)
         page.mouse.down()
@@ -270,7 +270,7 @@ def main():
         linked = page.evaluate("""() => ({
             info: document.querySelector('#selInfo').textContent,
             rows: document.querySelectorAll('#tbody tr.sel').length,
-            charts: [...document.querySelectorAll('.chart .ccount')]
+            charts: [...document.querySelectorAll('.pane.chart .psub')]
               .filter((e) => e.textContent.includes('selected')).length,
         })""")
         check('dragging on a chart selects', 'selected' in linked['info'], linked)
@@ -278,7 +278,7 @@ def main():
         check('every chart reports that selection', linked['charts'] == 4, linked)
         page.click('#btnSelOnly')
         page.wait_for_timeout(800)
-        check('keep-only narrows the views', 'of' in page.eval_on_selector('#tableCount', 'e => e.textContent'))
+        check('keep-only narrows the views', 'of' in page.eval_on_selector('.pane.table .psub', 'e => e.textContent'))
         page.click('#btnSelOnly')
         page.click('#btnSelClear')
         page.wait_for_timeout(600)
@@ -291,30 +291,36 @@ def main():
         page.wait_for_timeout(600)
         check('a chart can be coloured by a property or the front',
               page.evaluate("() => Charts.list()[0].colour") == 'front')
-        page.click('#btnChartBox')
+        page.evaluate("() => Charts.open('box', {x: 'mw'})")
         page.wait_for_timeout(1200)
-        page.click('.chart:last-child .pbtn.props')
+        # the box chart's property list lives in its pane menu now
+        page.click('.pane.chart:last-child .ptype')
+        page.wait_for_timeout(300)
+        page.evaluate("""() => {
+            const row = [...document.querySelectorAll('.menu .mitem')]
+                .find((r) => r.textContent.startsWith('Properties'));
+            row.click();
+        }""")
         page.wait_for_timeout(400)
         page.evaluate("""() => {
-            const rows = [...document.querySelectorAll('.chartmenu .menuitem')];
-            const want = rows.find((r) => r.textContent.includes('Molecular weight'));
-            want.querySelector('input').click();
+            const row = [...document.querySelectorAll('.menu .mitem')]
+                .find((r) => r.textContent.includes('cLogP'));
+            row.click();
         }""")
         page.wait_for_timeout(900)
-        label = page.eval_on_selector('.chart:last-child .pbtn.props', 'e => e.textContent')
+        page.keyboard.press('Escape')
+        title = page.eval_on_selector('.pane.chart:last-child .ptitle', 'e => e.textContent')
         boxes = page.evaluate("() => { const list = Charts.list();"
                               " return list[list.length - 1].scales.groups.length; }")
-        check('two properties share one box panel', ',' in label and boxes >= 2,
-              f'{label} / {boxes} boxes')
-        page.evaluate("() => { const m = document.querySelector('.chartmenu');"
-                      " if (m) m.remove(); }")
+        check('two properties share one box pane', ',' in title and boxes >= 2,
+              f'{title} / {boxes} boxes')
 
         print('\nzooming')
         # the dock has grown since the earlier drag and the scatter may have
         # scrolled, so the wheel is sent to its canvas rather than to a screen
         # position that might now belong to another chart
         page.evaluate("""() => {
-            const cv = document.querySelector('.chart canvas');
+            const cv = document.querySelector('.pane.chart canvas');
             const r = cv.getBoundingClientRect();
             cv.dispatchEvent(new WheelEvent('wheel', {
                 deltaY: -240, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
@@ -324,7 +330,7 @@ def main():
         page.wait_for_timeout(500)
         check('the wheel zooms a scatter',
               page.evaluate("() => Charts.list()[0].view") is not None)
-        page.dblclick('.chart canvas')
+        page.dblclick('.pane.chart canvas')
         page.wait_for_timeout(400)
         check('double-click puts it back',
               page.evaluate("() => Charts.list()[0].view") is None)
@@ -389,19 +395,19 @@ def main():
         page.keyboard.press('Escape')
         page.wait_for_timeout(200)
         check('escape closes it', page.eval_on_selector_all('.menu', 'e => e.length') == 0)
-        page.hover('#btnChartScatter')
+        page.hover('#btnAddPane')
         page.wait_for_timeout(700)
         tip = page.eval_on_selector('.tip', 'e => e.textContent') if page.query_selector('.tip') else ''
-        check('an icon button explains itself on hover', 'scatter' in tip.lower(), tip)
+        check('an icon button explains itself on hover', 'add a pane' in tip.lower(), tip)
         icons = page.evaluate("() => document.querySelectorAll('svg.ico').length")
         check('the interface is drawn with icons rather than words', icons > 30, icons)
 
         print('\nfree-form windows')
-        page.click('#chartLayoutSeg [data-layout=free]')
+        page.click('#deskLayoutSeg [data-layout=free]')
         page.wait_for_timeout(600)
         pos = page.eval_on_selector('.chart', 'e => getComputedStyle(e).position')
         check('charts become windows on a desk', pos == 'absolute', pos)
-        head = page.eval_on_selector('.chart .chead', 'e => { const r = e.getBoundingClientRect();'
+        head = page.eval_on_selector('.pane.chart header', 'e => { const r = e.getBoundingClientRect();'
                                      ' return {x: r.x, y: r.y, w: r.width}; }')
         before = page.eval_on_selector('.chart', 'e => e.getBoundingClientRect().x')
         page.mouse.move(head['x'] + head['w'] * 0.5, head['y'] + 8)
@@ -412,18 +418,18 @@ def main():
         after = page.eval_on_selector('.chart', 'e => e.getBoundingClientRect().x')
         check('a window can be dragged by its title', abs(after - before) > 40,
               f'{before:.0f} -> {after:.0f}')
-        page.click('#btnTidyCharts')
+        page.click('#btnTidy')
         page.wait_for_timeout(500)
-        tidy = page.evaluate("() => Object.values(Windows.save(document.querySelector('#viewdock')))"
+        tidy = page.evaluate("() => Object.values(Windows.save(document.querySelector('#desk')))"
                              ".map((g) => [Math.round(g.x * 100), Math.round(g.y * 100)])")
         check('tidy lays them out on a grid', len({tuple(t) for t in tidy}) == len(tidy), tidy)
         page.evaluate("() => { const el = document.querySelector('.chart');"
-                      " el.querySelector('.chead').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); }")
+                      " el.querySelector('header').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); }")
         page.wait_for_timeout(400)
-        full = page.evaluate("() => { const g = Object.values(Windows.save(document.querySelector('#viewdock')))"
+        full = page.evaluate("() => { const g = Object.values(Windows.save(document.querySelector('#desk')))"
                              ".find((x) => x.full); return !!g; }")
         check('double-clicking the title fills the desk', full)
-        page.click('#chartLayoutSeg [data-layout=grid]')
+        page.click('#deskLayoutSeg [data-layout=grid]')
         page.wait_for_timeout(400)
 
         print('\nbuilding a model')
@@ -472,7 +478,7 @@ def main():
               page.evaluate("() => S.profile.some((p) => p.key === 'm:logP')"))
         page.evaluate("() => { const d = document.querySelector('#dlgModelReport');"
                       " if (d.open) d.close(); }")
-        page.click('#btnChartModel')
+        page.evaluate("() => Charts.open('model')")
         page.wait_for_timeout(900)
         check('the fit can be plotted',
               page.evaluate("() => Charts.list().some((c) => c.type === 'model')"))
@@ -480,7 +486,7 @@ def main():
             c.fitView = 'williams'; Charts.redrawAll(); }""")
         page.wait_for_timeout(500)
         check('so can the applicability domain',
-              page.evaluate("() => !!document.querySelector('.chart canvas').width"))
+              page.evaluate("() => !!document.querySelector('.pane.chart canvas').width"))
 
         print('\nscoring the hits with it')
         scored = page.evaluate("""() => new Promise((resolve) => {

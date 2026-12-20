@@ -31,21 +31,13 @@ const CATEGORY_COLOURS = ['#e0a33c', '#9b8cf0', '#45c8bf', '#6fcf88', '#e2695f',
 const Charts = (() => {
   const charts = [];
   let seq = 0;
-  let dock = null;
   let api = {};
   let layout = 'grid';
 
-  function init(dockEl, handlers) {
-    dock = dockEl;
+  /* Charts no longer own a dock: they are panes on the desk, which owns the
+     layout, the window behaviour and the frame around each one. */
+  function init(handlers) {
     api = handlers || {};
-    let saved = 'grid';
-    try { saved = localStorage.getItem('edgeworth-chart-layout') || 'grid'; } catch (err) { /* fine */ }
-    Windows.register(dock, {
-      child: '.chart',
-      handle: '.chead',
-      onChange: () => { if (api.onGeometry) api.onGeometry(); redrawAll(); },
-    });
-    setLayout(saved);
   }
 
   const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -81,16 +73,9 @@ const Charts = (() => {
     return out;
   }
 
-  function setLayout(mode) {
-    layout = mode;
-    dock.className = `viewdock ${mode}`;
-    try { localStorage.setItem('edgeworth-chart-layout', mode); } catch (err) { /* fine */ }
-    Windows.sync(dock);
-    if (api.onLayout) api.onLayout(mode);
-    redrawAll();
-  }
+  function setLayout(mode) { Desk.setLayout(mode); }
 
-  function currentLayout() { return layout; }
+  function currentLayout() { return Desk.currentLayout(); }
 
   /* ------------------------------------------------------------- panels */
 
@@ -112,236 +97,182 @@ const Charts = (() => {
       canvas: null,
     }, opts || {});
     if (type === 'histogram') chart.x = chart.x || 'score';
-    build(chart);
     charts.push(chart);
-    Windows.sync(dock);
+    build(chart);
     if (api.onCount) api.onCount(charts.length);
     draw(chart);
     return chart;
   }
 
   function build(chart) {
-    const el = document.createElement('section');
-    el.className = 'chart';
-    el.dataset.id = chart.id;
-    el.innerHTML = `
-      <header class="chead">
-        <button class="pbtn ctype" data-tip="What this chart shows"></button>
-        <span class="caxes"></span>
-        <span class="cgroup">
-          <span class="ccount"></span>
-          <button class="pbtn" data-act="reset" title="Back to the whole range">reset</button>
-          <button class="pbtn" data-act="left" title="Move this chart earlier">earlier</button>
-          <button class="pbtn" data-act="right" title="Move this chart later">later</button>
-          <button class="pbtn" data-act="close" title="Close this chart">close</button>
-        </span>
-      </header>
-      <div class="cbody"><canvas></canvas><div class="ctip" hidden></div></div>`;
-    dock.appendChild(el);
-    chart.el = el;
-    chart.canvas = el.querySelector('canvas');
-
-    UI.iconifyButtons(el, { reset: 'zoom', left: 'prev', right: 'next', close: 'close' });
-
-    /* The chart kind is picked from a menu of icons rather than a dropdown of
-       words: the shapes say what the charts are faster than their names do. */
-    const typeBtn = el.querySelector('.ctype');
-    const paintType = () => {
-      UI.setButtonIcon(typeBtn, CHART_TYPES[chart.type].icon,
-        `${CHART_TYPES[chart.type].label} — click to change`);
-    };
-    paintType();
-    typeBtn.onclick = (e) => {
-      const r = e.currentTarget.getBoundingClientRect();
-      UI.popupMenu(r.left, r.bottom + 4, Object.entries(CHART_TYPES).map(([id, t]) => ({
-        label: t.label,
-        icon: t.icon,
-        radio: () => chart.type === id,
-        run: () => {
-          chart.type = id;
-          chart.view = null;
-          paintType();
-          buildAxes(chart);
-          draw(chart);
-        },
-      })));
-    };
-
-    el.querySelector('[data-act=close]').onclick = () => close(chart);
-    el.querySelector('[data-act=reset]').onclick = () => { chart.view = null; draw(chart); };
-    el.querySelector('[data-act=left]').onclick = () => move(chart, -1);
-    el.querySelector('[data-act=right]').onclick = () => move(chart, 1);
-
-    buildAxes(chart);
+    const pane = Desk.add({
+      id: chart.id,
+      kind: 'chart',
+      icon: () => CHART_TYPES[chart.type].icon,
+      title: () => titleOf(chart),
+      subtitle: () => chart.count || '',
+      menu: () => menuItems(chart),
+      onResize: () => { if (chart.el) draw(chart); },
+      onClose: () => {
+        const at = charts.indexOf(chart);
+        if (at >= 0) charts.splice(at, 1);
+        if (api.onCount) api.onCount(charts.length);
+      },
+    });
+    chart.pane = pane;
+    chart.el = pane.el;
+    pane.body.innerHTML = '<div class="cbody"><canvas></canvas><div class="ctip" hidden></div></div>'
+      + '<div class="plegend" hidden></div>';
+    chart.canvas = pane.body.querySelector('canvas');
     bindPointer(chart);
-
-    /* the canvas is sized in pixels when it is drawn, so anything that changes
-       the panel - the dock resizing, a layout change, a header wrapping onto
-       another line - has to redraw it, or it keeps a stale size and spills */
-    if (window.ResizeObserver) {
-      let pending = null;
-      const ro = new ResizeObserver(() => {
-        if (pending) cancelAnimationFrame(pending);
-        pending = requestAnimationFrame(() => { pending = null; draw(chart); });
-      });
-      ro.observe(chart.el.querySelector('.cbody'));
-      chart.ro = ro;
-    }
   }
 
-  function buildAxes(chart) {
-    const host = chart.el.querySelector('.caxes');
-    host.innerHTML = '';
-    const sel = (which, value, extra) => {
-      const s = document.createElement('select');
-      s.className = 'caxis';
-      s.title = which;
-      (extra || []).forEach(([v, l]) => {
-        const o = document.createElement('option');
-        o.value = v; o.textContent = l;
-        s.appendChild(o);
-      });
-      keys().forEach((k) => {
-        const o = document.createElement('option');
-        o.value = k;
-        o.textContent = shortOf(k);
-        o.title = labelOf(k);
-        s.appendChild(o);
-      });
-      s.value = value;
-      s.title = `${which}: ${labelOf(value)}`;
-      s.onchange = () => { chart[which] = s.value; chart.view = null; draw(chart); };
-      host.appendChild(s);
-      return s;
-    };
+  /* What the pane header says. It reads as a sentence about the chart rather
+     than as a row of controls, and the controls that used to be there are all
+     in the menu behind the icon. */
+  function titleOf(chart) {
+    if (chart.type === 'scatter') return `${shortOf(chart.x)} × ${shortOf(chart.y)}`;
+    if (chart.type === 'histogram') return shortOf(chart.x);
+    if (chart.type === 'box') {
+      const list = chart.props && chart.props.length ? chart.props : [chart.x];
+      const names = list.map(shortOf);
+      return names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ');
+    }
+    if (chart.type === 'model') {
+      const view = { williams: 'domain', roc: 'ROC', cv: 'cross-validation', all: 'fit' };
+      return `${chart.model || 'no model'} · ${view[chart.fitView] || 'held-out set'}`;
+    }
+    return 'Profile across objectives';
+  }
+
+  /* Everything that was a row of dropdowns, as one menu. Each entry changes
+     one thing and redraws; nothing is on the pane until you ask for it. */
+  function menuItems(chart) {
+    /* one line per choice, showing what it is set to now; picking it opens
+       the list of values */
+    const pick = (which, label, extra) => ({
+      label: `${label}: ${(extra || []).reduce((a, [v, l]) => (v === chart[which] ? l : a),
+        shortOf(chart[which]))}`,
+      icon: 'chevron',
+      run: () => {
+        const choices = [...(extra || []), ...keys().map((k) => [k, labelOf(k)])];
+        UI.popupMenu(lastMenuX, lastMenuY, choices.map(([v, l]) => ({
+          label: l,
+          radio: () => chart[which] === v,
+          run: () => {
+            chart[which] = v;
+            chart.view = null;
+            redrawOne(chart);
+          },
+        })));
+      },
+    });
+    const common = [
+      { label: 'Change the chart kind', icon: CHART_TYPES[chart.type].icon, run: () => typeMenu(chart) },
+    ];
+    const zoom = [
+      { label: 'Back to the whole range', icon: 'zoom', enabled: () => !!(chart.view || chart.brush),
+        run: () => { chart.view = null; chart.brush = null; redrawOne(chart); } },
+    ];
+
     if (chart.type === 'scatter') {
-      sel('x', chart.x);
-      sel('y', chart.y);
-      sel('colour', chart.colour, [['none', 'no colour']]);
-    } else if (chart.type === 'histogram') {
-      sel('x', chart.x);
-      sel('colour', chart.colour, [['none', 'one colour']]);
-    } else if (chart.type === 'box') {
-      propsButton(chart, host);
-      const scaleSel = document.createElement('select');
-      scaleSel.className = 'caxis';
-      [['desirability', 'as desirability'], ['z', 'standardised'], ['raw', 'raw values']]
-        .forEach(([v, l]) => {
-          const o = document.createElement('option');
-          o.value = v; o.textContent = l;
-          scaleSel.appendChild(o);
-        });
-      scaleSel.value = chart.scale;
-      scaleSel.title = 'How several properties are put on one axis';
-      scaleSel.onchange = () => { chart.scale = scaleSel.value; draw(chart); };
-      host.appendChild(scaleSel);
-      sel('split', chart.split, [['none', 'all together'], ['front', 'by Pareto front'],
-        ['feasible', 'by filters'], ['quartile', 'by score quartile']]);
-      sel('colour', chart.colour, [['none', 'one colour']]);
-    } else if (chart.type === 'model') {
-      const names = (globalThis.Models ? Models.list() : []).map((m) => m.name);
-      const pick = document.createElement('select');
-      pick.className = 'caxis';
-      pick.title = 'Which model';
-      for (const n of (names.length ? names : ['—'])) {
-        const o = document.createElement('option');
-        o.value = n; o.textContent = n;
-        pick.appendChild(o);
-      }
-      if (chart.model) pick.value = chart.model;
-      pick.onchange = () => { chart.model = pick.value; draw(chart); };
-      host.appendChild(pick);
-      const view = document.createElement('select');
-      view.className = 'caxis';
-      view.title = 'Which view of the fit';
-      [['test', 'held-out set'], ['cv', 'cross-validation'], ['all', 'training and test'],
-        ['williams', 'applicability domain'], ['roc', 'ROC curve']].forEach(([v, l]) => {
-        const o = document.createElement('option');
-        o.value = v; o.textContent = l;
-        view.appendChild(o);
-      });
-      const rep = chart.model && globalThis.Models ? Models.report(chart.model) : null;
-      view.value = chart.fitView || (rep && rep.task === 'classification' ? 'roc' : 'test');
-      view.onchange = () => { chart.fitView = view.value; draw(chart); };
-      host.appendChild(view);
-    } else {
-      sel('colour', chart.colour, [['none', 'one colour']]);
+      return [...common,
+        pick('x', 'Across'),
+        pick('y', 'Up'),
+        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        ...zoom];
     }
+    if (chart.type === 'histogram') {
+      return [...common,
+        pick('x', 'Showing'),
+        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        { label: `Bins: ${chart.bins}`, icon: 'histogram', keepOpen: true,
+          run: () => { chart.bins = chart.bins >= 48 ? 12 : chart.bins + 12; redrawOne(chart); } },
+        ...zoom];
+    }
+    if (chart.type === 'box') {
+      const chosen = chart.props && chart.props.length ? chart.props : [chart.x];
+      return [...common,
+        { label: `Properties: ${chosen.length} shown`, icon: 'box', run: () => propsMenu(chart) },
+        { label: `Axis: ${{ desirability: 'desirability', z: 'standardised', raw: 'raw values' }[chart.scale]}`,
+          icon: 'chevron',
+          run: () => UI.popupMenu(lastMenuX, lastMenuY,
+            [['desirability', 'as desirability'], ['z', 'standardised'], ['raw', 'raw values']]
+              .map(([v, l]) => ({ label: l, radio: () => chart.scale === v,
+                run: () => { chart.scale = v; redrawOne(chart); } }))) },
+        pick('split', 'Split', [['none', 'all together'], ['front', 'by Pareto front'],
+          ['feasible', 'by filters'], ['quartile', 'by score quartile']]),
+        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']])];
+    }
+    if (chart.type === 'model') {
+      const names = (globalThis.Models ? Models.list() : []).map((m) => m.name);
+      return [...common,
+        { label: `Model: ${chart.model || 'none yet'}`, icon: 'model', enabled: () => names.length > 0,
+          run: () => UI.popupMenu(lastMenuX, lastMenuY, names.map((n) => ({
+            label: n, radio: () => chart.model === n,
+            run: () => { chart.model = n; redrawOne(chart); } }))) },
+        { label: 'View of the fit…', icon: 'modelfit',
+          run: () => UI.popupMenu(lastMenuX, lastMenuY,
+            [['test', 'held-out set'], ['cv', 'cross-validation'], ['all', 'training and test'],
+              ['williams', 'applicability domain'], ['roc', 'ROC curve']].map(([v, l]) => ({
+              label: l, radio: () => (chart.fitView || 'test') === v,
+              run: () => { chart.fitView = v; redrawOne(chart); } }))) }];
+    }
+    return [...common,
+      pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+      ...zoom];
   }
 
-  /** A box chart can hold several properties side by side - MW and cLogP in
-   *  one panel - so its property picker is a list of tick boxes. */
-  function propsButton(chart, host) {
-    const chosen = chart.props && chart.props.length ? chart.props : [chart.x];
-    const btn = document.createElement('button');
-    btn.className = 'pbtn props';
-    btn.textContent = `${chosen.map(shortOf).join(', ')} ▾`;
-    btn.title = 'Which properties to show';
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      const old = document.querySelector('.chartmenu');
-      if (old) old.remove();
-      const menu = document.createElement('div');
-      menu.className = 'menu chartmenu';
-      keys().forEach((k) => {
-        const row = document.createElement('label');
-        row.className = 'menuitem check';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = chosen.includes(k);
-        cb.onchange = () => {
-          const set = new Set(chart.props && chart.props.length ? chart.props : [chart.x]);
-          if (cb.checked) set.add(k); else set.delete(k);
-          chart.props = [...set];
-          if (!chart.props.length) chart.props = [k];
-          chart.x = chart.props[0];
-          btn.textContent = `${chart.props.map(shortOf).join(', ')} ▾`;
-          draw(chart);
-        };
-        row.append(cb, document.createTextNode(` ${labelOf(k)}`));
-        menu.appendChild(row);
-      });
-      document.body.appendChild(menu);
-      const r = btn.getBoundingClientRect();
-      menu.style.left = `${Math.min(window.innerWidth - 250, r.left)}px`;
-      menu.style.top = `${r.bottom + 4}px`;
-      setTimeout(() => {
-        const away = (ev) => {
-          if (!menu.contains(ev.target)) {
-            menu.remove();
-            document.removeEventListener('pointerdown', away);
-          }
-        };
-        document.addEventListener('pointerdown', away);
-      }, 0);
-    };
-    host.appendChild(btn);
+  /* Submenus open where the last menu was, so a chain of choices stays put
+     instead of jumping around the screen. */
+  let lastMenuX = 120;
+  let lastMenuY = 120;
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest && e.target.closest('.menu, .pico, .pane>header')) {
+      lastMenuX = Math.min(e.clientX, window.innerWidth - 240);
+      lastMenuY = Math.min(e.clientY, window.innerHeight - 260);
+    }
+  }, true);
+
+  function typeMenu(chart) {
+    UI.popupMenu(lastMenuX, lastMenuY, Object.entries(CHART_TYPES).map(([id, t]) => ({
+      label: t.label,
+      icon: t.icon,
+      radio: () => chart.type === id,
+      run: () => { chart.type = id; chart.view = null; redrawOne(chart); },
+    })));
   }
 
-  function move(chart, by) {
-    const at = charts.indexOf(chart);
-    const to = at + by;
-    if (to < 0 || to >= charts.length) return;
-    charts[at] = charts[to];
-    charts[to] = chart;
-    charts.forEach((c) => dock.appendChild(c.el));
-    redrawAll();
+  function propsMenu(chart) {
+    const chosen = new Set(chart.props && chart.props.length ? chart.props : [chart.x]);
+    UI.popupMenu(lastMenuX, lastMenuY, keys().map((k) => ({
+      label: labelOf(k),
+      check: () => chosen.has(k),
+      keepOpen: true,
+      run: () => {
+        if (chosen.has(k)) chosen.delete(k); else chosen.add(k);
+        if (!chosen.size) chosen.add(k);
+        chart.props = [...chosen];
+        chart.x = chart.props[0];
+        redrawOne(chart);
+      },
+    })));
   }
 
-  function close(chart) {
-    if (chart.ro) chart.ro.disconnect();
-    const at = charts.indexOf(chart);
-    if (at >= 0) charts.splice(at, 1);
-    chart.el.remove();
-    Windows.sync(dock);
-    if (api.onCount) api.onCount(charts.length);
+  function redrawOne(chart) {
+    Desk.refresh(chart.id);
+    draw(chart);
   }
+
+  function move(chart, by) { Desk.move(chart.id, by); }
+
+  function close(chart) { Desk.close(chart.id); }
 
   function closeAll() { charts.slice().forEach(close); }
 
   function redrawAll() {
     charts.forEach((c) => {
-      buildAxes(c);
+      Desk.refresh(c.id);
       draw(c);
     });
   }
@@ -405,12 +336,16 @@ const Charts = (() => {
     }
   }
 
+  /* The counts live in the pane's subtitle: small, grey and out of the way of
+     the data. */
   function countLine(chart, shown, total) {
     const sel = selection().size;
-    chart.el.querySelector('.ccount').textContent = total
-      ? `${shown.toLocaleString()} of ${total.toLocaleString()} candidates`
+    chart.count = total
+      ? `${shown.toLocaleString()}${shown === total ? '' : ` of ${total.toLocaleString()}`}`
         + `${sel ? ` · ${sel.toLocaleString()} selected` : ''}`
-      : 'no candidates yet';
+      : '';
+    const sub = chart.el && chart.el.querySelector('.psub');
+    if (sub) sub.textContent = chart.count;
   }
 
   function quantile(sorted, q) {
@@ -446,19 +381,26 @@ const Charts = (() => {
     const edges = [vals[0], ...cuts, vals[vals.length - 1]];
     const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0)
       : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+    /* Quantile edges collapse when a property is piled up on one value, and
+       two bands reading "1.00-1.00" say nothing: keep the ones that cover a
+       real span. */
+    const bands = BAND_COLOURS.map((hex, i) => ({
+      lo: edges[i],
+      hi: edges[i + 1],
+      name: edges[i] === edges[i + 1] ? fmt(edges[i]) : `${fmt(edges[i])}–${fmt(edges[i + 1])}`,
+      hex,
+      test: (c) => {
+        const v = valueOf(c, key);
+        if (!Number.isFinite(v)) return false;
+        if (i === BAND_COLOURS.length - 1) return v >= edges[i];
+        return v >= edges[i] && v < edges[i + 1];
+      },
+    })).filter((b, i, arr) => i === arr.length - 1 || b.lo !== b.hi);
+    const seen = new Set();
     return {
       kind: 'scale',
       label: labelOf(key),
-      bands: BAND_COLOURS.map((hex, i) => ({
-        name: `${fmt(edges[i])}–${fmt(edges[i + 1])}`,
-        hex,
-        test: (c) => {
-          const v = valueOf(c, key);
-          if (!Number.isFinite(v)) return false;
-          if (i === BAND_COLOURS.length - 1) return v >= edges[i];
-          return v >= edges[i] && v < edges[i + 1];
-        },
-      })),
+      bands: bands.filter((b) => (seen.has(b.name) ? false : seen.add(b.name))),
     };
   }
 
@@ -467,29 +409,34 @@ const Charts = (() => {
     return colouring_.bands.find((b) => b.test(c)) || null;
   }
 
-  function drawLegend(g, w, h, colouring_, pad) {
-    if (!colouring_) return;
-    const lines = colouring_.bands;
-    const boxW = 112;
-    const x = w - pad.r - boxW;
-    const y = pad.t + 2;
-    g.fillStyle = css('--glass');
-    g.strokeStyle = css('--line');
-    g.lineWidth = 1;
-    g.beginPath();
-    g.rect(x, y, boxW, 14 + lines.length * 12);
-    g.fill();
-    g.stroke();
-    g.font = '9.5px system-ui';
-    g.textAlign = 'left';
-    g.fillStyle = css('--ink2');
-    g.fillText(colouring_.label.slice(0, 18), x + 6, y + 11);
-    lines.forEach((b, i) => {
-      g.fillStyle = b.hex;
-      g.fillRect(x + 6, y + 16 + i * 12, 8, 8);
-      g.fillStyle = css('--dim');
-      g.fillText(b.name, x + 18, y + 23 + i * 12);
-    });
+  /* The legend is HTML under the plot rather than a box drawn on it. Nothing
+     is hidden behind it, the plot keeps the full width of the pane, and each
+     entry is a button: clicking one selects the candidates in that band, which
+     is the thing people were trying to do by lassoing them anyway. */
+  function renderLegend(chart, colouring_) {
+    const host = chart.el && chart.el.querySelector('.plegend');
+    if (!host) return;
+    host.textContent = '';
+    if (!colouring_ || !colouring_.bands || colouring_.bands.length < 2) {
+      host.hidden = true;
+      return;
+    }
+    host.hidden = false;
+    host.append(Object.assign(document.createElement('span'),
+      { className: 'lkey', textContent: colouring_.label }));
+    for (const band of colouring_.bands) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const sw = document.createElement('i');
+      sw.style.background = band.hex;
+      b.append(sw, Object.assign(document.createElement('span'), { textContent: band.name }));
+      b.dataset.tip = `Select the candidates in ${band.name}`;
+      b.onclick = (e) => {
+        const rows = (api.getResults ? api.getResults() : []).filter((c) => band.test(c));
+        if (api.onSelect) api.onSelect(rows.map((c) => c.smiles), e.shiftKey ? 'add' : 'replace');
+      };
+      host.append(b);
+    }
   }
 
   function colourFor(chart, c) {
@@ -515,6 +462,8 @@ const Charts = (() => {
     const frame = sized(chart);
     if (!frame) return;
     const { g, w, h } = frame;
+    /* each draw path puts its own legend back if it has one */
+    renderLegend(chart, null);
     if (chart.type === 'model') { drawModelFit(chart, g, w, h); return; }
     const all = results();
     if (!all.length) {
@@ -696,7 +645,7 @@ const Charts = (() => {
       && Number.isFinite(valueOf(c, chart.y)));
     if (!pts.length) { countLine(chart, 0, all.length); return; }
     const col = colouring(chart, all);
-    const sc = scatterScales(chart, w, h, pts, col ? 136 : 16);
+    const sc = scatterScales(chart, w, h, pts, 16);
     chart.scales = sc;
     const sel = selection();
 
@@ -752,7 +701,7 @@ const Charts = (() => {
       g.lineWidth = 1.2;
       g.stroke();
     });
-    drawLegend(g, w, h, col, sc.pad);
+    renderLegend(chart, col);
     if (chart.drag && chart.drag.mode) {
       const d = chart.drag;
       g.strokeStyle = css('--accent');
@@ -796,7 +745,7 @@ const Charts = (() => {
     const b = binsFor(chart, all);
     if (!b) { countLine(chart, 0, all.length); return; }
     const col = colouring(chart, all);
-    const pad = { l: 58, r: col ? 136 : 16, t: 14, b: 40 };
+    const pad = { l: 58, r: 16, t: 14, b: 40 };
     const top = Math.max(1, Math.max(...b.counts));
     const sx = (v) => pad.l + ((v - b.lo) / (b.hi - b.lo || 1)) * (w - pad.l - pad.r);
     const sy = (v) => h - pad.b - (v / top) * (h - pad.t - pad.b);
@@ -843,7 +792,7 @@ const Charts = (() => {
         g.globalAlpha = 1;
       }
     });
-    drawLegend(g, w, h, col, pad);
+    renderLegend(chart, col);
     if (chart.drag && chart.drag.mode) {
       const d = chart.drag;
       g.fillStyle = '#e0a33c22';
@@ -921,7 +870,7 @@ const Charts = (() => {
   function drawBox(chart, g, w, h, all) {
     const series = boxSeries(chart, all);
     const col = colouring(chart, all);
-    const pad = { l: 58, r: col ? 136 : 16, t: 14, b: 56 };
+    const pad = { l: 58, r: 16, t: 14, b: 56 };
     if (!series.length) { countLine(chart, 0, all.length); return; }
     const every = series.flatMap((x) => x.values);
     let lo = Math.min(...every);
@@ -1006,7 +955,7 @@ const Charts = (() => {
       g.fillStyle = css('--dim');
       g.fillText(`n=${ser.members.length}`, xs, h - pad.b + 31);
     });
-    drawLegend(g, w, h, col, pad);
+    renderLegend(chart, col);
     countLine(chart, all.length, all.length);
   }
 
@@ -1021,7 +970,7 @@ const Charts = (() => {
       return;
     }
     const col = colouring(chart, all);
-    const pad = { l: 40, r: col ? 146 : 26, t: 20, b: 44 };
+    const pad = { l: 40, r: 26, t: 20, b: 44 };
     const n = specs.length;
     const ax = (i) => pad.l + (i * (w - pad.l - pad.r)) / Math.max(1, n - 1);
     const y = (d) => h - pad.b - d * (h - pad.t - pad.b);
@@ -1070,7 +1019,7 @@ const Charts = (() => {
     g.textAlign = 'left';
     g.fillText('desirability 1', 6, pad.t + 4);
     g.fillText('0', 6, h - pad.b);
-    drawLegend(g, w, h, col, pad);
+    renderLegend(chart, col);
     countLine(chart, rows.length, all.length);
   }
 

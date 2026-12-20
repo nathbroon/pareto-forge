@@ -21,9 +21,9 @@ https://nathbroon.github.io/edgeworth/.
 
 ![the interface](docs/interface.png)
 
-The charts, the structure panels and the table share one selection; a model
-trained on the page is just another column. Both decks also take a free layout,
-where every panel is a window to drag, resize and stack:
+Charts, structure viewers and the hits table are panes on one desk, sharing one
+selection; a model trained on the page is just another column. The desk also
+takes a free layout, where every pane is a window to drag, resize and stack:
 
 ![free windows](docs/free-windows.png)
 
@@ -156,14 +156,23 @@ leaned on, which is the closest thing to a mechanistic reading the method
 affords. A model can be saved to a file and reopened later, and travels inside a
 bench file with everything else.
 
-**Looking at the answer.** The page is three decks: views on top, structures in
-the middle, hits below, each resizable by the handle between them.
+**Looking at the answer.** Everything you look at is a **pane on one desk**:
+charts, 3D structure viewers and the table of hits, side by side in the same
+space and arranged together. Tile them in a grid, one per row, one per column,
+one at a time with a strip of tabs, or turn the desk into a small desktop of
+free-floating windows. Drag a pane's title onto another to swap the two.
 
-**Views** are charts you add as you need them — scatter, histogram, box and
-whisker, and the profile as parallel coordinates — arranged as a grid, rows or
-columns. Any of them can be **coloured** by any property, by the score or by
-Pareto front: a continuous property is cut into five bands and a legend says
-what the colours mean, a histogram stacks its bins by those bands, and a box
+A pane shows what it is and nothing else: an icon, a line saying what it is
+showing, and the count. Everything that used to be a row of dropdowns and
+buttons is in a menu behind that icon — which axes, which colouring, which
+properties, how to split them, where to send the pane. Right-clicking the
+header opens the same menu, and the close button appears when the pointer does.
+
+**Charts** are panes you add as you need them — scatter, histogram, box and
+whisker, the profile as parallel coordinates, and the fit of a model. Any of them can be
+**coloured** by any property, by the score or by
+Pareto front: a continuous property is cut into five bands, a histogram stacks
+its bins by those bands, and a box
 takes the colour of the band most of its members are in. A box panel can hold
 **several properties at once** — MW and cLogP side by side — plotted as
 desirability or standardised so they share one axis, and split by front, by
@@ -171,28 +180,32 @@ filter or by score quartile if you want both at once. They share one selection: 
 molecules light up in the histogram, in the box plot, in the profile lines and
 in the table. Click a histogram bin or a box to take that group, hold Cmd or
 Ctrl to add to what is already picked, and use *Keep only these* to narrow every
-view to the selection. Each chart says how many candidates it is showing and how
+view to the selection. Each pane says how many candidates it is showing and how
 many of them are selected. A scatter zooms with the wheel or a shift-drag, and
 double-click puts it back.
+
+The **legend sits under the plot**, not on it. A box floating over the data
+hides the very points it describes, and reserving a column for it on the right
+wasted a tenth of every chart; underneath, the plot gets the full width of the
+pane. Each entry is also a button — click one to select everything in that
+band.
 
 The table is sortable, carries the structures and the per-property desirability
 colouring, and switches to a **series** view that finds the common substructure
 of the top hits and highlights it. CSV and SDF out.
 
-**Structure panels.** 3D lives in a dock across the middle of the page, between
-the plots and the table, so what you are looking at sits beside the numbers
-rather than on top of them. Panels can be arranged as a grid, one per row, one
-per column or one at a time, dragged into a different order, and undocked into a
-window of their own for a second screen — closing that window puts the panel
-back where it was, with its contents.
+**Structure panes.** 3D sits on the same desk as the plots and the table, so
+what you are looking at is beside the numbers rather than on top of them. A pane
+can also be sent to a window of its own for a second screen — closing that
+window puts it back where it was, with its contents.
 
-Both decks also have a **free layout**, which turns the deck into a small desk:
-every panel becomes a window that drags by its title bar, resizes from any edge,
-raises when you click it, rolls up to its title, or fills the desk on a
-double-click. Windows snap to the desk edges and to each other, hold Alt to
-place one off the grid, and *Tidy* (⌘J) lays them back out evenly. Where a
-window sits is remembered as a fraction of the desk, so a layout made on a wide
-screen still makes sense on a laptop and survives being saved in a bench.
+The **free layout** turns the desk into a small desktop: every pane becomes a
+window that drags by its title bar, resizes from any edge, raises when you click
+it, rolls up to its title, or fills the desk on a double-click. Windows snap to
+the desk edges and to each other, hold Alt to place one off the grid, and *Tidy*
+(⌘J) lays them back out evenly. Where a window sits is remembered as a fraction
+of the desk, so a layout made on a wide screen still makes sense on a laptop and
+survives being saved in a bench.
 
 There are two kinds, and they are deliberately not interchangeable:
 
@@ -325,7 +338,8 @@ js/worker.js        the design worker: scoring tiers, the run loop, training
 js/qsar.js          forests, ridge, neighbours, validation statistics, domains
 js/train.js         curation, splitting, cross-validation, scrambling, reports
 js/models.js        the model builder, the registry and the report
-js/viewers.js       the structure dock: panels, layouts, undocking
+js/viewers.js       the structure panes: 3D viewers, items, undocking
+js/desk.js          the one desk: panes, their headers, layouts, tabs
 js/windows.js       the free-form window layer
 js/charts.js        the charts and the selection they share
 js/ui.js            icons, tooltips, menus

@@ -166,48 +166,43 @@ async function boot() {
     $('#btnReceptorFile').disabled = true;
   }
 
-  Charts.init($('#viewdock'), {
+  Desk.init($('#desk'), {
+    onCount: (n) => { $('#deskEmpty').hidden = n > 0; },
+    onLayout: (mode) => Chrome.markLayout('deskLayoutSeg', mode),
+    onGeometry: () => Session.touch(),
+  });
+
+  Charts.init({
     getResults: () => visibleResults(),
     getProfile: () => S.profile,
     getSelection: () => S.selection,
     onSelect: (list, mode) => applySelection(list, mode),
-    onCount: (n) => { if (!n) Charts.open('scatter'); },
-    onLayout: (mode) => {
-      Chrome.markLayout('chartLayoutSeg', mode);
-    },
+    onCount: () => {},
   });
-  Charts.open('scatter', { x: 'mw', y: 'clogp', colour: 'score' });
-  /* the structure dock starts collapsed to its bar, so the buttons that open a
-     panel are always in sight without the empty space */
-  $('#dockwrap').classList.add('collapsed');
-  $('#btnPanelClose').hidden = true;
 
-  Viewers.init($('#dock'), $('#pstrip'), {
-    onCount: (n) => {
-      $('#dockwrap').classList.toggle('collapsed', n === 0);
-      $('#btnPanelClose').hidden = n === 0;
-      $('#dockCount').textContent = n ? `${n} panel${n > 1 ? 's' : ''}` : '';
-      setTimeout(() => { Charts.redrawAll(); Viewers.resizeAll(); }, 30);
-    },
-    onLayout: (mode) => {
-      Chrome.markLayout('layoutSeg', mode);
-    },
+  Viewers.init({
+    onCount: () => {},
     onAdd: (panel, anchor) => panelMenu(panel, anchor),
     onBlocked: () => toast('The browser blocked that window — allow pop-ups for this'
       + ' page to undock a panel.', true),
     whatIsMissing: (kind) => {
       if (kind === 'overlay' && !S.queryMolblock) {
-        return 'No 3D query yet. Tick <b>use the first structure as a 3D shape query</b>'
-          + ' in step 1, then add a hit with the <b>3D</b> button on its row.';
+        return 'No 3D query yet. Tick <b>3D shape query</b> under the starting point,'
+          + ' then add a hit with the <b>3D</b> button on its row.';
       }
       if (kind === 'poses' && !S.receptor) {
-        return 'No receptor yet. Give a PDB code or open a PDB file in step 5, then'
-          + ' use the <b>dock</b> button on a row.';
+        return 'No receptor yet. Give a PDB code or open a PDB file under Docking,'
+          + ' then use the <b>dock</b> button on a row.';
       }
       if (!S.results.length) return 'No hits yet — press <b>Design</b> first.';
       return '';
     },
   });
+
+  /* The desk opens with the two panes everyone needs: somewhere to see the
+     numbers and somewhere to read the rows. */
+  openTablePane();
+  Charts.open('scatter', { x: 'mw', y: 'clogp', colour: 'score' });
 
   S.worker = new Worker('js/worker.js');
   S.worker.onmessage = onWorker;
@@ -1141,13 +1136,12 @@ function sortedResults() {
 
 function renderTable() {
   const table = $('#table');
+  /* the hits pane can be closed like any other; everything else carries on */
+  if (!table) return;
   const thead = $('#thead');
   const tbody = $('#tbody');
   $('#rgroups').hidden = S.tableMode !== 'series';
-  $('#tableCount').textContent = S.results.length
-    ? `${visibleResults().length.toLocaleString()} of ${S.results.length.toLocaleString()}`
-      + `${S.selection.size ? ` · ${S.selection.size} selected` : ''}`
-    : '';
+  Desk.refresh('hits');
   if (S.tableMode === 'series') { table.hidden = true; $('#emptyNote').hidden = true; return; }
   if (!S.results.length) {
     table.hidden = true;
@@ -1566,6 +1560,7 @@ function panelMenu(panel, anchor) {
 
 function renderSeries() {
   const host = $('#rgroups');
+  if (!host) return;
   if (S.tableMode !== 'series') return;
   if (!S.results.length || !S.rdkit) {
     host.innerHTML = '<div class="empty">Once there are hits, this shows them against their'
@@ -1952,9 +1947,6 @@ function wire() {
   $('#btnModelLoad').onclick = () => Models.openFile();
   $('#btnPropClose').onclick = () => $('#dlgProp').close();
   $('#btnAbout').onclick = about;
-  $('#btnPanelOverlay').onclick = () => openWindow('overlay');
-  $('#btnPanelPoses').onclick = () => openWindow('poses');
-  $('#btnPanelClose').onclick = () => { Viewers.closeAll(); renderTable(); };
   $('#btnSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
   $('#btnRunSettings').onclick = () => { buildSettings(); $('#dlgSettings').showModal(); };
   $('#btnSettingsClose').onclick = () => $('#dlgSettings').close();
@@ -2082,42 +2074,16 @@ function wire() {
     S.onlySelected = !S.onlySelected;
     afterSelection();
   };
-  $$('#tableModeSeg button').forEach((b) => {
-    b.onclick = () => {
-      S.tableMode = b.dataset.mode;
-      $$('#tableModeSeg button').forEach((x) => x.classList.toggle('on', x === b));
-      renderTable();
-      renderSeries();
-    };
-  });
 
-  /* draggable gutters */
-  const drag = (node, axis) => {
+  /* the one remaining gutter: how wide the rail is */
+  const drag = (node) => {
     node.onpointerdown = (e) => {
       node.setPointerCapture(e.pointerId);
       node.classList.add('dragging');
       const move = (ev) => {
-        if (axis === 'd') {
-          /* the handle under the structure dock sets how much room the table
-             gets; the one above it sets the charts */
-          const work = $('#work').getBoundingClientRect();
-          const views = $('.viewwrap').getBoundingClientRect();
-          const pct = Math.max(12, Math.min(70,
-            ((work.bottom - ev.clientY - 6) / work.height) * 100));
-          document.documentElement.style.setProperty('--dock-size', `${pct}%`);
-          Charts.redrawAll();
-          Viewers.resizeAll();
-        } else if (axis === 'v') {
-          const w = Math.max(300, Math.min(640, ev.clientX));
-          document.documentElement.style.setProperty('--rail-w', `${w}px`);
-        } else {
-          const work = $('#work').getBoundingClientRect();
-          const pct = Math.max(14, Math.min(74, ((ev.clientY - work.top) / work.height) * 100));
-          document.documentElement.style.setProperty('--view-size', `${pct}%`);
-          Charts.redrawAll();
-        }
-        Charts.redrawAll();
-        Viewers.resizeAll();
+        const w = Math.max(300, Math.min(640, ev.clientX));
+        document.documentElement.style.setProperty('--rail-w', `${w}px`);
+        Desk.resizeAll();
       };
       const up = () => {
         node.classList.remove('dragging');
@@ -2128,10 +2094,7 @@ function wire() {
       window.addEventListener('pointerup', up);
     };
   };
-  wireDeskMenus();
-  drag($('#gutterV'), 'v');
-  drag($('#gutterH'), 'h');
-  drag($('#gutterD'), 'd');
+  drag($('#gutterV'));
   window.addEventListener('resize', () => {
     Charts.redrawAll();
     Viewers.resizeAll();
@@ -2331,25 +2294,17 @@ function exportMenu(e) {
 
 /* ------------------------------------------------------- view commands */
 
-function tidyWindows(which) {
-  if (which === 'charts' || which === 'all') Windows.tidy($('#viewdock'));
-  if (which === 'panels' || which === 'all') Windows.tidy($('#dock'));
-}
+function tidyWindows() { Windows.tidy($('#desk')); }
 
 function resetLayout() {
-  Windows.reset($('#viewdock'));
-  Windows.reset($('#dock'));
-  Charts.setLayout('grid');
-  Viewers.setLayout('grid');
-  document.documentElement.style.removeProperty('--view-size');
-  document.documentElement.style.removeProperty('--dock-size');
+  Windows.reset($('#desk'));
+  Desk.setLayout('grid');
   document.documentElement.style.removeProperty('--rail-w');
-  Charts.redrawAll();
-  Viewers.resizeAll();
+  Desk.resizeAll();
 }
 
 function colourMenu() {
-  const host = $('#viewbar');
+  const host = $('#deskbar');
   const r = host.getBoundingClientRect();
   const choices = [['score', 'Score'], ['front', 'Pareto front'],
     ...S.profile.map((p) => [p.key, p.label])];
@@ -2359,19 +2314,6 @@ function colourMenu() {
   })));
 }
 
-/* Right-clicking a panel or a chart gives the window commands, as it would on
-   a desktop. */
-function wireDeskMenus() {
-  for (const [host, sel] of [[$('#viewdock'), '.chart'], [$('#dock'), '.panel']]) {
-    host.addEventListener('contextmenu', (e) => {
-      const el = e.target.closest(sel);
-      if (!el || !Windows.isFree(host)) return;
-      e.preventDefault();
-      const items = Windows.menuItems(host, el).filter((i) => !i.sep);
-      if (items.length) UI.popupMenu(e.clientX, e.clientY, items);
-    });
-  }
-}
 
 /* ------------------------------------------------------------ actions */
 
@@ -2432,9 +2374,9 @@ function actions() {
       else Charts.open(kind);
     },
     addPanel: (kind) => openWindow(kind),
-    chartLayout: (mode) => Charts.setLayout(mode),
-    panelLayout: (mode) => Viewers.setLayout(mode),
-    layoutOf: (which) => (which === 'charts' ? Charts.currentLayout() : Viewers.currentLayout()),
+    addTable: () => openTablePane(),
+    deskLayout: (mode) => Desk.setLayout(mode),
+    deskLayoutIs: (mode) => Desk.currentLayout() === mode,
     tidy: tidyWindows,
     resetLayout,
     colourMenu,
@@ -2509,16 +2451,12 @@ function benchSnapshot(opts) {
     models: Models.serialise(),
     views: {
       charts: Charts.describe(),
-      chartLayout: Charts.currentLayout(),
-      chartGeometry: Windows.save($('#viewdock')),
       panels: Viewers.describe(),
-      panelLayout: Viewers.currentLayout(),
-      panelGeometry: Windows.save($('#dock')),
-      sizes: {
-        rail: document.documentElement.style.getPropertyValue('--rail-w'),
-        view: document.documentElement.style.getPropertyValue('--view-size'),
-        dock: document.documentElement.style.getPropertyValue('--dock-size'),
-      },
+      table: !!Desk.get('hits'),
+      layout: Desk.currentLayout(),
+      geometry: Windows.save($('#desk')),
+      order: Desk.order(),
+      rail: document.documentElement.style.getPropertyValue('--rail-w'),
     },
     theme: S.theme,
   };
@@ -2575,18 +2513,16 @@ function benchApply(d) {
   }
   $('#btnDockTop').disabled = !S.receptor || !S.results.length;
 
-  /* views */
+  /* views: one desk, so one geometry, one layout and one order */
   const v = d.views || {};
-  if (v.sizes) {
-    for (const [k, prop] of [['rail', '--rail-w'], ['view', '--view-size'], ['dock', '--dock-size']]) {
-      if (v.sizes[k]) document.documentElement.style.setProperty(prop, v.sizes[k]);
-    }
-  }
-  Windows.load($('#viewdock'), v.chartGeometry);
-  Windows.load($('#dock'), v.panelGeometry);
+  const rail = v.rail || (v.sizes && v.sizes.rail);
+  if (rail) document.documentElement.style.setProperty('--rail-w', rail);
+  Windows.load($('#desk'), v.geometry || v.chartGeometry);
   Charts.restore(v.charts);
-  if (v.chartLayout) Charts.setLayout(v.chartLayout);
-  restorePanels(v.panels || [], v.panelLayout);
+  restorePanels(v.panels || []);
+  if (v.table === false) Desk.close('hits'); else openTablePane();
+  Desk.applyOrder(v.order);
+  Desk.setLayout(v.layout || v.chartLayout || 'grid');
 
   if (d.theme) applyTheme(d.theme, true);
   renderQueryCard();
@@ -2596,7 +2532,7 @@ function benchApply(d) {
 
 /* Reopen the structure panels and put back what they were showing, taking the
    geometry from the restored hits. */
-function restorePanels(list, layout) {
+function restorePanels(list) {
   Viewers.closeAll();
   const byKey = new Map();
   for (const c of S.results) {
@@ -2617,7 +2553,6 @@ function restorePanels(list, layout) {
     }
     Viewers.draw(win);
   }
-  if (layout) Viewers.setLayout(layout);
 }
 
 /* The one place that turns a hit into a panel item, shared by the row buttons
@@ -2741,6 +2676,48 @@ function onPredicted(rows) {
     c.outside = r.outside || null;
   }
   rescore();
+}
+
+/* ---------------------------------------------------------- the table */
+
+/* The hits are a pane like any other: same frame, same menu, same place in
+   the layout. Its body is the markup the page already had, moved in. */
+function openTablePane() {
+  if (Desk.get('hits')) { Desk.focus(Desk.get('hits')); return; }
+  const pane = Desk.add({
+    id: 'hits',
+    kind: 'table',
+    icon: () => (S.tableMode === 'series' ? 'series' : 'table'),
+    title: () => 'Hits',
+    subtitle: () => tableCount(),
+    menu: () => [
+      { label: 'One row per hit', radio: () => S.tableMode !== 'series',
+        run: () => { S.tableMode = 'table'; Desk.refresh('hits'); renderAll(); } },
+      { label: 'Grouped into series', radio: () => S.tableMode === 'series',
+        run: () => { S.tableMode = 'series'; Desk.refresh('hits'); renderAll(); } },
+      { sep: true },
+      { label: 'Export the hits…', icon: 'export', enabled: () => S.results.length > 0,
+        run: exportDialog },
+      { label: 'Clear the selection', icon: 'close',
+        enabled: () => !!(S.selection && S.selection.size),
+        run: () => applySelection([], 'replace') },
+    ],
+  });
+  pane.body.innerHTML = `<div class="tablescroll" id="tablescroll">
+      <div class="empty" id="emptyNote">Nothing yet.<br>
+        Give it a starting point, pick a search space and a profile, then press Design.</div>
+      <table id="table" hidden><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+      <div id="rgroups" hidden></div>
+    </div>`;
+  return pane;
+}
+
+function tableCount() {
+  if (!S.results.length) return '';
+  const shown = visibleResults().length;
+  const sel = S.selection ? S.selection.size : 0;
+  return `${shown.toLocaleString()}${shown === S.results.length ? '' : ` of ${S.results.length.toLocaleString()}`}`
+    + `${sel ? ` · ${sel.toLocaleString()} selected` : ''}`;
 }
 
 boot();
