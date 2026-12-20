@@ -93,7 +93,16 @@ function maxSimilarity(fp, list) {
 
 /* ------------------------------------------------------------ 3D tier */
 
-function conformerMolblocks(smiles, nConfs, seed, minimise) {
+/* The torsion-set builder hands back a molecule whose bonds are all too long
+   — aromatic C-C near 1.59 A against a real 1.39, saturated C-C near 1.82
+   against 1.53. The inflation is not uniform, so a five-membered or saturated
+   ring comes out visibly fatter than the benzene next to it, and its volume
+   is wrong, which skews the shape score as well as the picture. MMFF94 pulls
+   every bond back to chemistry and converges in well under 60 steps, so it is
+   always run: a conformer nobody would recognise is not worth having fast. */
+const MIN_STEPS = 60;
+
+function conformerMolblocks(smiles, nConfs, seed) {
   ensureOCL();
   const mol = OCL.Molecule.fromSmiles(smiles);
   const generator = new OCL.ConformerGenerator(seed);
@@ -106,12 +115,10 @@ function conformerMolblocks(smiles, nConfs, seed, minimise) {
   for (let i = 0; i < nConfs; i += 1) {
     const conf = generator.getNextConformerAsMolecule();
     if (!conf) break;
-    if (minimise) {
-      try {
-        const ff = new OCL.ForceFieldMMFF94(conf, 'MMFF94s+');
-        ff.minimise();
-      } catch (err) { /* keep the generated geometry */ }
-    }
+    try {
+      const ff = new OCL.ForceFieldMMFF94(conf, 'MMFF94s+');
+      ff.minimise(MIN_STEPS);
+    } catch (err) { /* no parameters for this atom type: keep what we have */ }
     blocks.push(conf.toMolfile());
   }
   return blocks;
@@ -167,9 +174,7 @@ function featureList(xyz, types) {
 
 /** 3D shape and colour for one candidate, with its posed molblock. */
 function shapeScore(smiles, settings) {
-  const blocks = conformerMolblocks(
-    smiles, settings.nConfs || 3, settings.seed || 42, !!settings.minimise,
-  );
+  const blocks = conformerMolblocks(smiles, settings.nConfs || 3, settings.seed || 42);
   if (!blocks.length) return null;
   const parsed = Chem.parseMolblock(blocks[0]);
   const coordSets = blocks.map((b) => Chem.parseMolblock(b).xyz);
@@ -516,7 +521,7 @@ self.onmessage = async (event) => {
         self.postMessage({ type: 'reference', info: setReference(msg.molblock) });
         break;
       case 'conformer': {
-        const blocks = conformerMolblocks(msg.smiles, msg.nConfs || 1, msg.seed || 42, true);
+        const blocks = conformerMolblocks(msg.smiles, msg.nConfs || 1, msg.seed || 42);
         self.postMessage({ type: 'conformer', id: msg.id, molblock: blocks[0] || '' });
         break;
       }

@@ -64,6 +64,15 @@ population, generations and how deep the 3D tier goes — Fast for a look around
 Thorough when the answer matters. Stop lands within a couple of seconds even
 with 3D scoring on, and keeps everything scored up to that point.
 
+**The views**
+
+Scatter, 3D scatter, histogram, box and whisker, a profile plot across all
+objectives, and a model-fit panel. They share one selection: lasso points in
+one and the same molecules light up everywhere, including the table. The 3D
+scatter puts three properties in a box you turn by dragging — shift-drag draws
+a selection rectangle, the wheel zooms, double-click straightens it up — and
+the dashed inner box is the part of the space the profile actually wants.
+
 **The search space — seven ways to make new molecules**
 
 | Strategy | What it does |
@@ -363,6 +372,16 @@ either a tiny search or a long wait, so the cheap tier drives the search, the 3D
 tier refines the best of each batch, and docking is reserved for the hits you
 decide to spend time on. The table says plainly which candidates never reached
 the 3D tier rather than scoring them zero.
+
+3D shape is off until you ask for it: ticking the 3D box adds Shape and Colour
+to the profile and builds the query conformer, and unticking it takes them back
+out, so an ordinary run never pays for conformer generation.
+
+Conformers are minimised with MMFF94 before they are scored or drawn. The
+generator's raw geometry has every bond too long, and not by a constant factor
+— aromatic rings by about 14%, saturated ones by 19% — so without it a
+five-membered ring looks visibly fatter than the benzene beside it and its
+volume, and hence its shape score, is wrong.
 
 The cheap tier only computes what the profile actually asks for: ring statistics,
 structural alerts, QED and the synthetic-accessibility estimate are each skipped

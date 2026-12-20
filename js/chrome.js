@@ -110,6 +110,7 @@ function buildChrome(a) {
         UI.popupMenu(r.left, r.bottom + 4, [
           { head: true, label: 'Charts' },
           { label: 'Scatter', icon: 'scatter', run: () => a.addChart('scatter') },
+          { label: '3D scatter', icon: 'scatter3d', run: () => a.addChart('scatter3d') },
           { label: 'Histogram', icon: 'histogram', run: () => a.addChart('histogram') },
           { label: 'Box and whisker', icon: 'box', run: () => a.addChart('box') },
           { label: 'Profile across objectives', icon: 'parallel', run: () => a.addChart('parallel') },
@@ -231,6 +232,7 @@ function buildChrome(a) {
       items: () => [
         { head: true, label: 'Add a pane' },
         { label: 'Scatter', icon: 'scatter', run: () => a.addChart('scatter') },
+        { label: '3D scatter', icon: 'scatter3d', run: () => a.addChart('scatter3d') },
         { label: 'Histogram', icon: 'histogram', run: () => a.addChart('histogram') },
         { label: 'Box and whisker', icon: 'box', run: () => a.addChart('box') },
         { label: 'Profile across objectives', icon: 'parallel', run: () => a.addChart('parallel') },

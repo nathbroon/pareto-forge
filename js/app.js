@@ -2218,7 +2218,19 @@ function about() {
 function wire() {
   $('#query').addEventListener('input', () => { renderQueryCard(); save(); });
   $('#use3d').addEventListener('change', (e) => {
-    if (!e.target.checked) return;
+    if (!e.target.checked) {
+      /* switching it off has to take the 3D objectives out with it, or every
+         run still pays for conformers nobody asked for */
+      const had = S.profile.some((p) => p.key === 'shape' || p.key === 'colour');
+      S.profile = S.profile.filter((p) => p.key !== 'shape' && p.key !== 'colour');
+      S.queryInfo = null;
+      renderCurves();
+      Charts.redrawAll();
+      updateEstimate();
+      save();
+      if (had) toast('Shape and colour are out of the profile; runs are back to the cheap tier.');
+      return;
+    }
     ensureShapeObjectives();
     $('#queryKind').textContent = 'building the 3D query…';
     prepareQuery3D().then(

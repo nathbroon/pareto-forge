@@ -17,6 +17,7 @@
 
 const CHART_TYPES = {
   scatter: { label: 'Scatter', icon: 'scatter', axes: ['x', 'y', 'colour'] },
+  scatter3d: { label: '3D scatter', icon: 'scatter3d', axes: ['x', 'y', 'z', 'colour'] },
   histogram: { label: 'Histogram', icon: 'histogram', axes: ['x', 'colour'] },
   box: { label: 'Box and whisker', icon: 'box', axes: ['props', 'split', 'scale', 'colour'] },
   parallel: { label: 'Profile', icon: 'parallel', axes: ['colour'] },
@@ -86,6 +87,10 @@ const Charts = (() => {
       type,
       x: 'mw',
       y: 'clogp',
+      z: 'tpsa',
+      yaw: 0.72,
+      pitch: 0.34,
+      zoom: 1,
       colour: 'score',
       split: 'none',
       props: null,          // a box chart can show several properties at once
@@ -132,6 +137,9 @@ const Charts = (() => {
      in the menu behind the icon. */
   function titleOf(chart) {
     if (chart.type === 'scatter') return `${shortOf(chart.x)} × ${shortOf(chart.y)}`;
+    if (chart.type === 'scatter3d') {
+      return `${shortOf(chart.x)} × ${shortOf(chart.y)} × ${shortOf(chart.z)}`;
+    }
     if (chart.type === 'histogram') return shortOf(chart.x);
     if (chart.type === 'box') {
       const list = chart.props && chart.props.length ? chart.props : [chart.x];
@@ -181,6 +189,15 @@ const Charts = (() => {
         pick('y', 'Up'),
         pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
         ...zoom];
+    }
+    if (chart.type === 'scatter3d') {
+      return [...common,
+        pick('x', 'Across'),
+        pick('y', 'Up'),
+        pick('z', 'Depth'),
+        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        { label: 'Straighten up', icon: 'zoom',
+          run: () => { chart.yaw = 0.72; chart.pitch = 0.34; chart.zoom = 1; redrawOne(chart); } }];
     }
     if (chart.type === 'histogram') {
       return [...common,
@@ -486,6 +503,7 @@ const Charts = (() => {
       return;
     }
     if (chart.type === 'scatter') drawScatter(chart, g, w, h, all);
+    else if (chart.type === 'scatter3d') drawScatter3d(chart, g, w, h, all);
     else if (chart.type === 'histogram') drawHistogram(chart, g, w, h, all);
     else if (chart.type === 'box') drawBox(chart, g, w, h, all);
     else drawParallel(chart, g, w, h, all);
@@ -726,6 +744,243 @@ const Charts = (() => {
         Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
     }
     countLine(chart, shown, all.length);
+  }
+
+
+  /* ------------------------------------------------------- 3D scatter */
+
+  /* Three properties at once, in a box you can turn. Everything is drawn on
+     the same 2D canvas as the other charts: the points are projected by hand,
+     sorted back to front and shaded by depth, which is cheap enough for the
+     tens of thousands of candidates a run produces and keeps the chart in the
+     same selection, colouring and legend machinery as the rest. */
+  function cubeFrame(chart, w, h) {
+    const scale = Math.min(w, h) * 0.30 * (chart.zoom || 1);
+    const cx = w / 2;
+    const cy = h / 2 + 6;
+    const cyw = Math.cos(chart.yaw); const syw = Math.sin(chart.yaw);
+    const cp = Math.cos(chart.pitch); const sp = Math.sin(chart.pitch);
+    /* u, v, t each run -1..1 over the data range of the three axes */
+    const project = (u, v, t) => {
+      const x1 = u * cyw + t * syw;
+      const z1 = t * cyw - u * syw;
+      const y2 = v * cp - z1 * sp;
+      const z2 = v * sp + z1 * cp;
+      const k = 1 / (1 + z2 * 0.16);
+      return [cx + x1 * scale * k, cy - y2 * scale * k, z2];
+    };
+    return { project, scale, cx, cy };
+  }
+
+  function axisRanges(chart, pts) {
+    const span = (key) => {
+      const vs = pts.map((c) => valueOf(c, key)).filter(Number.isFinite);
+      let lo = Math.min(...vs); let hi = Math.max(...vs);
+      if (!(hi > lo)) { lo -= 0.5; hi += 0.5; }
+      const pad = (hi - lo) * 0.05;
+      return [lo - pad, hi + pad];
+    };
+    return { x: span(chart.x), y: span(chart.y), z: span(chart.z) };
+  }
+
+  function unitFor(ranges, chart, c) {
+    const u = (valueOf(c, chart.x) - ranges.x[0]) / (ranges.x[1] - ranges.x[0]) * 2 - 1;
+    const v = (valueOf(c, chart.y) - ranges.y[0]) / (ranges.y[1] - ranges.y[0]) * 2 - 1;
+    const t = (valueOf(c, chart.z) - ranges.z[0]) / (ranges.z[1] - ranges.z[0]) * 2 - 1;
+    return [u, v, t];
+  }
+
+  const CUBE_EDGES = [
+    [[-1, -1, -1], [1, -1, -1]], [[1, -1, -1], [1, -1, 1]], [[1, -1, 1], [-1, -1, 1]],
+    [[-1, -1, 1], [-1, -1, -1]], [[-1, 1, -1], [1, 1, -1]], [[1, 1, -1], [1, 1, 1]],
+    [[1, 1, 1], [-1, 1, 1]], [[-1, 1, 1], [-1, 1, -1]], [[-1, -1, -1], [-1, 1, -1]],
+    [[1, -1, -1], [1, 1, -1]], [[1, -1, 1], [1, 1, 1]], [[-1, -1, 1], [-1, 1, 1]],
+  ];
+
+  function drawCube(chart, g, w, h, fr, ranges) {
+    const line = css('--line');
+    const muted = css('--muted');
+    CUBE_EDGES.forEach(([a, b]) => {
+      const pa = fr.project(a[0], a[1], a[2]);
+      const pb = fr.project(b[0], b[1], b[2]);
+      const far = (pa[2] + pb[2]) / 2 > 0;
+      g.strokeStyle = line;
+      g.globalAlpha = far ? 0.35 : 0.9;
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(pa[0], pa[1]);
+      g.lineTo(pb[0], pb[1]);
+      g.stroke();
+    });
+    g.globalAlpha = 1;
+
+    /* Ticks and a name on one edge of each axis. The edge is chosen for the
+       way the box happens to be turned — the nearest bottom edge for the two
+       horizontal axes, the leftmost upright for the vertical one — and every
+       label is then pushed outwards from the middle of the box, so nothing is
+       ever written over the points. */
+    const centre = fr.project(0, 0, 0);
+    const edgeFor = (axis) => {
+      const ends = [];
+      if (axis === 'x') ends.push([[0, -1, -1], [-1, -1, -1], [1, -1, -1]], [[0, -1, 1], [-1, -1, 1], [1, -1, 1]]);
+      else if (axis === 'z') ends.push([[-1, -1, 0], [-1, -1, -1], [-1, -1, 1]], [[1, -1, 0], [1, -1, -1], [1, -1, 1]]);
+      else {
+        ends.push([[-1, 0, -1], [-1, -1, -1], [-1, 1, -1]], [[-1, 0, 1], [-1, -1, 1], [-1, 1, 1]],
+          [[1, 0, -1], [1, -1, -1], [1, 1, -1]], [[1, 0, 1], [1, -1, 1], [1, 1, 1]]);
+      }
+      let best = null; let score = -1e9;
+      ends.forEach(([mid, lo, hi]) => {
+        const pm = fr.project(mid[0], mid[1], mid[2]);
+        /* lower on screen wins for the floor edges, further left for the upright */
+        const s2 = axis === 'y' ? -pm[0] - pm[2] * 8 : pm[1] - pm[2] * 8;
+        if (s2 > score) { score = s2; best = { mid, lo, hi }; }
+      });
+      return best;
+    };
+    const outward = (p, by) => {
+      const dx = p[0] - centre[0];
+      const dy = p[1] - centre[1];
+      const len = Math.hypot(dx, dy) || 1;
+      return [p[0] + (dx / len) * by, p[1] + (dy / len) * by];
+    };
+    const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0)
+      : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+    g.font = '10px ui-monospace, monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    /* corners of the box meet, so two axes can want a label in the same spot;
+       whatever is placed first keeps it and the clash is simply dropped */
+    const placed = [];
+    const place = (text, x, y, colour) => {
+      const half = g.measureText(text).width / 2 + 3;
+      /* keep it on the canvas: a turned box can throw a label off the edge */
+      x = Math.max(half + 2, Math.min(w - half - 2, x));
+      y = Math.max(9, Math.min(h - 9, y));
+      const box = [x - half, y - 7, x + half, y + 7];
+      if (placed.some((b) => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) return;
+      placed.push(box);
+      g.fillStyle = colour;
+      g.fillText(text, x, y);
+    };
+    const along = {};
+    ['x', 'y', 'z'].forEach((axis) => {
+      const edge = edgeFor(axis);
+      along[axis] = (f) => {
+        const t = (f + 1) / 2;
+        const pt = edge.lo.map((v, i) => v + (edge.hi[i] - v) * t);
+        return fr.project(pt[0], pt[1], pt[2]);
+      };
+    });
+    /* names first: an axis that loses its name to a clash is worse than one
+       that loses a number */
+    ['x', 'y', 'z'].forEach((axis) => {
+      const [nx, ny] = outward(along[axis](1.42), 20);
+      place(shortOf(chart[axis]), nx, ny, css('--fg'));
+    });
+    ['x', 'y', 'z'].forEach((axis) => {
+      const [lo, hi] = ranges[axis];
+      [0, -1, 1].forEach((f) => {
+        const [lx, ly] = outward(along[axis](f), 15);
+        place(fmt(lo + ((f + 1) / 2) * (hi - lo)), lx, ly, muted);
+      });
+    });
+  }
+
+  /* the slab of the box that meets the profile on each axis, so the objective
+     is visible in 3D the way the shaded band shows it in 2D */
+  function drawIdealBox(chart, g, fr, ranges) {
+    const limits = ['x', 'y', 'z'].map((axis) => {
+      const spec = specOf(chart[axis]);
+      const [lo, hi] = ranges[axis];
+      const unit = (v) => Math.max(-1, Math.min(1, ((v - lo) / (hi - lo)) * 2 - 1));
+      if (!spec.use) return null;
+      const a = spec.lo_ideal; const b = spec.hi_ideal;
+      if ((a === null || a === undefined) && (b === null || b === undefined)) return null;
+      return [a === null || a === undefined ? -1 : unit(a), b === null || b === undefined ? 1 : unit(b)];
+    });
+    if (!limits.some(Boolean)) return;
+    const box = limits.map((l) => l || [-1, 1]);
+    g.strokeStyle = css('--accent');
+    g.globalAlpha = 0.5;
+    g.setLineDash([3, 3]);
+    CUBE_EDGES.forEach(([a, b]) => {
+      const map = (pt) => fr.project(box[0][(pt[0] + 1) / 2], box[1][(pt[1] + 1) / 2],
+        box[2][(pt[2] + 1) / 2]);
+      const pa = map(a); const pb = map(b);
+      g.beginPath();
+      g.moveTo(pa[0], pa[1]);
+      g.lineTo(pb[0], pb[1]);
+      g.stroke();
+    });
+    g.setLineDash([]);
+    g.globalAlpha = 1;
+  }
+
+  function drawScatter3d(chart, g, w, h, all) {
+    const pts = all.filter((c) => Number.isFinite(valueOf(c, chart.x))
+      && Number.isFinite(valueOf(c, chart.y)) && Number.isFinite(valueOf(c, chart.z)));
+    if (!pts.length) { countLine(chart, 0, all.length); return; }
+    const col = colouring(chart, all);
+    const fr = cubeFrame(chart, w, h);
+    const ranges = axisRanges(chart, pts);
+    chart.scales = { fr, ranges, kind: '3d' };
+    const sel = selection();
+
+    drawCube(chart, g, w, h, fr, ranges);
+    drawIdealBox(chart, g, fr, ranges);
+
+    /* back to front, so near points sit on top of far ones */
+    const screen = pts.map((c) => {
+      const [u, v, t] = unitFor(ranges, chart, c);
+      const p = fr.project(u, v, t);
+      return { c, x: p[0], y: p[1], z: p[2] };
+    }).sort((a, b) => b.z - a.z);
+    chart.projected = screen;
+
+    const selected = [];
+    screen.forEach((s) => {
+      if (sel.has(s.c.smiles)) { selected.push(s); return; }
+      const near = 1 - Math.max(0, Math.min(1, (s.z + 1.4) / 2.8));
+      g.globalAlpha = 0.35 + near * 0.55;
+      g.fillStyle = s.c.ok === false ? css('--muted-dot')
+        : (bandOf(col, s.c) || { hex: css('--accent') }).hex;
+      g.beginPath();
+      g.arc(s.x, s.y, 1.9 + near * 1.6, 0, Math.PI * 2);
+      g.fill();
+    });
+    g.globalAlpha = 1;
+    selected.forEach((s) => {
+      g.fillStyle = css('--sel');
+      g.beginPath();
+      g.arc(s.x, s.y, 4.4, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = css('--bg');
+      g.lineWidth = 1.2;
+      g.stroke();
+    });
+
+    if (chart.drag && chart.drag.mode === 'select') {
+      const d = chart.drag;
+      g.strokeStyle = css('--accent');
+      g.setLineDash([4, 3]);
+      g.strokeRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1),
+        Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+      g.setLineDash([]);
+    }
+    renderLegend(chart, col);
+    countLine(chart, screen.length, all.length);
+  }
+
+  function pick3d(chart, px, py) {
+    if (!chart.projected) return null;
+    let best = null; let bd = 1e9;
+    /* nearest in screen space, near points winning ties */
+    for (let i = chart.projected.length - 1; i >= 0; i -= 1) {
+      const s = chart.projected[i];
+      const d = (s.x - px) ** 2 + (s.y - py) ** 2;
+      if (d < bd) { bd = d; best = s.c; }
+    }
+    return bd < 120 ? best : null;
   }
 
   function binsFor(chart, all) {
@@ -1074,6 +1329,15 @@ const Charts = (() => {
         if (bd < 26) chart.brush = { axis, y0: y, y1: y };
         return;
       }
+      if (chart.type === 'scatter3d') {
+        /* the box turns under the pointer; holding shift draws a selection
+           rectangle instead, which is the 2D gesture people already know */
+        chart.drag = {
+          x0: x, y0: y, x1: x, y1: y, mode: e.shiftKey ? 'select' : 'spin',
+          add: e.metaKey || e.ctrlKey, yaw0: chart.yaw, pitch0: chart.pitch,
+        };
+        return;
+      }
       chart.drag = {
         x0: x, y0: y, x1: x, y1: y, mode: e.shiftKey ? 'zoom' : 'select', add: e.metaKey || e.ctrlKey,
       };
@@ -1082,7 +1346,29 @@ const Charts = (() => {
     cv.addEventListener('pointermove', (e) => {
       const [x, y] = pos(e);
       if (chart.brush) { chart.brush.y1 = y; draw(chart); return; }
+      if (chart.drag && chart.drag.mode === 'spin') {
+        const d = chart.drag;
+        d.x1 = x; d.y1 = y;
+        chart.yaw = d.yaw0 + (x - d.x0) * 0.01;
+        chart.pitch = Math.max(-1.05, Math.min(1.05, d.pitch0 + (y - d.y0) * 0.01));
+        draw(chart);
+        return;
+      }
       if (chart.drag) { chart.drag.x1 = x; chart.drag.y1 = y; draw(chart); return; }
+      if (chart.type === 'scatter3d') {
+        const hit = pick3d(chart, x, y);
+        const tip = chart.el.querySelector('.ctip');
+        if (hit) {
+          tip.hidden = false;
+          tip.style.left = `${Math.min(x + 12, cv.clientWidth - 150)}px`;
+          tip.style.top = `${y + 10}px`;
+          tip.innerHTML = `#${hit.rank} · score ${hit.score.toFixed(3)}<br>`
+            + `${labelOf(chart.x)} ${Number(valueOf(hit, chart.x)).toFixed(2)}<br>`
+            + `${labelOf(chart.y)} ${Number(valueOf(hit, chart.y)).toFixed(2)}<br>`
+            + `${labelOf(chart.z)} ${Number(valueOf(hit, chart.z)).toFixed(2)}`;
+        } else tip.hidden = true;
+        return;
+      }
       if (chart.type === 'scatter') {
         const hit = pick(chart, x, y);
         const tip = chart.el.querySelector('.ctip');
@@ -1107,6 +1393,23 @@ const Charts = (() => {
       chart.drag = null;
       if (!d) return;
       const moved = Math.abs(d.x1 - d.x0) > 4 || Math.abs(d.y1 - d.y0) > 4;
+      if (chart.type === 'scatter3d') {
+        if (d.mode === 'spin') { draw(chart); return; }
+        if (!moved) {
+          const hit = pick3d(chart, x, y);
+          if (hit) api.onSelect([hit.smiles], d.add ? 'toggle' : 'replace');
+          else if (!d.add) api.onSelect([], 'replace');
+          draw(chart);
+          return;
+        }
+        const x0 = Math.min(d.x0, d.x1); const x1 = Math.max(d.x0, d.x1);
+        const y0 = Math.min(d.y0, d.y1); const y1 = Math.max(d.y0, d.y1);
+        const inside = (chart.projected || []).filter((s2) => s2.x >= x0 && s2.x <= x1
+          && s2.y >= y0 && s2.y <= y1).map((s2) => s2.c.smiles);
+        api.onSelect(inside, d.add ? 'add' : 'replace');
+        draw(chart);
+        return;
+      }
       if (!moved) {
         if (chart.type === 'scatter') {
           const hit = pick(chart, x, y);
@@ -1157,9 +1460,20 @@ const Charts = (() => {
       }
     });
 
-    cv.addEventListener('dblclick', () => { chart.view = null; chart.brush = null; draw(chart); });
+    cv.addEventListener('dblclick', () => {
+      chart.view = null;
+      chart.brush = null;
+      if (chart.type === 'scatter3d') { chart.yaw = 0.72; chart.pitch = 0.34; chart.zoom = 1; }
+      draw(chart);
+    });
 
     cv.addEventListener('wheel', (e) => {
+      if (chart.type === 'scatter3d') {
+        e.preventDefault();
+        chart.zoom = Math.max(0.4, Math.min(4, (chart.zoom || 1) * (e.deltaY > 0 ? 1 / 1.12 : 1.12)));
+        draw(chart);
+        return;
+      }
       if (chart.type !== 'scatter' && chart.type !== 'histogram') return;
       if (!chart.scales) return;
       e.preventDefault();
@@ -1238,6 +1552,10 @@ const Charts = (() => {
       type: c.type,
       x: c.x,
       y: c.y,
+      z: c.z,
+      yaw: c.yaw,
+      pitch: c.pitch,
+      zoom: c.zoom,
       colour: c.colour,
       split: c.split,
       props: c.props,

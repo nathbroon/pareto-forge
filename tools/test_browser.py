@@ -365,6 +365,47 @@ def main():
             .filter((r) => Number.isFinite(r.props['f:measured_logD74'])).length""")
         check('measurements from the file travel with the structures', kept == 12, f'{kept}/12')
 
+        print('\n3D scatter')
+        page.evaluate("() => Charts.open('scatter3d', {x:'mw', y:'clogp', z:'tpsa', colour:'score'})")
+        page.wait_for_timeout(1200)
+        st = page.evaluate("""() => { const c = Charts.list().find((x) => x.type === 'scatter3d');
+            return c ? {pts: (c.projected || []).length, title: c.el.querySelector('.ptitle').textContent} : null; }""")
+        check('three properties plot in one box', st and st['pts'] > 10, str(st))
+        check('the box is named for its three axes', st and '×' in st['title'] and st['title'].count('×') == 2,
+              st['title'] if st else '')
+        page.evaluate("""() => { const c = Charts.list().find((x) => x.type === 'scatter3d');
+            c.el.scrollIntoView({block: 'center'}); }""")
+        page.wait_for_timeout(500)
+        box = page.evaluate("""() => { const c = Charts.list().find((x) => x.type === 'scatter3d');
+            const r = c.el.querySelector('canvas').getBoundingClientRect();
+            return {x: r.x, y: r.y, w: r.width, h: r.height}; }""")
+        spin0 = page.evaluate("() => { const c = Charts.list().find((x) => x.type === 'scatter3d'); return [c.yaw, c.pitch]; }")
+        page.mouse.move(box['x'] + box['w'] / 2, box['y'] + box['h'] / 2)
+        page.mouse.down()
+        for i in range(1, 6):
+            page.mouse.move(box['x'] + box['w'] / 2 + 12 * i, box['y'] + box['h'] / 2 + 5 * i)
+            page.wait_for_timeout(20)
+        page.mouse.up()
+        page.wait_for_timeout(400)
+        spin1 = page.evaluate("() => { const c = Charts.list().find((x) => x.type === 'scatter3d'); return [c.yaw, c.pitch]; }")
+        check('dragging turns the box', spin0 != spin1)
+        page.keyboard.down('Shift')
+        page.mouse.move(box['x'] + box['w'] * 0.25, box['y'] + box['h'] * 0.25)
+        page.mouse.down()
+        page.mouse.move(box['x'] + box['w'] * 0.75, box['y'] + box['h'] * 0.75, steps=6)
+        page.mouse.up()
+        page.keyboard.up('Shift')
+        page.wait_for_timeout(600)
+        marked = page.eval_on_selector_all('#tbody tr.sel', 'e => e.length')
+        check('shift-dragging selects, and the table agrees', marked > 0, f'{marked} rows')
+        page.mouse.dblclick(box['x'] + box['w'] / 2, box['y'] + box['h'] / 2)
+        page.wait_for_timeout(400)
+        check('double-click straightens it up',
+              page.evaluate("() => { const c = Charts.list().find((x) => x.type === 'scatter3d');"
+                            " return Math.abs(c.yaw - 0.72) < 1e-9 && c.zoom === 1; }"))
+        page.evaluate("() => { const c = Charts.list().find((x) => x.type === 'scatter3d'); Charts.close(c); }")
+        page.evaluate("() => applySelection([], 'replace')")
+
         print('\nthe profile')
         page.eval_on_selector('.curve canvas', 'e => e.scrollIntoView({block: "center"})')
         page.wait_for_timeout(400)

@@ -16,6 +16,7 @@ const SVG = 'http://www.w3.org/2000/svg';
 const ICONS = {
   /* chart kinds */
   scatter: '<circle cx="7" cy="16" r="1.6"/><circle cx="11" cy="10" r="1.6"/><circle cx="15" cy="13" r="1.6"/><circle cx="18" cy="6" r="1.6"/><path d="M3 3v18h18"/>',
+  scatter3d: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><circle cx="10" cy="10" r="1.3"/><circle cx="14" cy="14" r="1.3"/><circle cx="15" cy="8" r="1.3"/>',
   histogram: '<path d="M3 3v18h18"/><rect x="6" y="13" width="3" height="5"/><rect x="10.5" y="8" width="3" height="10"/><rect x="15" y="11" width="3" height="7"/>',
   box: '<path d="M3 3v18h18"/><path d="M8 7v10M8 9h8M8 15h8M16 7v10"/><path d="M12 5v2M12 17v2"/>',
   profile: '<path d="M3 3v18h18"/><path d="M5 17c3 0 3-9 7-9s4 9 7 9"/>',
