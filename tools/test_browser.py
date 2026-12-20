@@ -528,6 +528,22 @@ def main():
             page.wait_for_timeout(1000)
         rec = page.evaluate("() => S.receptor && {box: S.receptor.box, atoms: S.receptor.atoms}")
         check('a receptor is prepared and boxed', bool(rec) and rec['box']['size_x'] > 0, rec)
+
+        # the other path: a structure with a ligand in it should box the site,
+        # not the whole thing
+        page.set_input_files('#receptorFile', str(ROOT / 'tools/fixtures/receptor_with_ligand.pdb'))
+        for _ in range(90):
+            if page.evaluate("() => S.receptor && !!S.receptor.site"):
+                break
+            page.wait_for_timeout(1000)
+        sited = page.evaluate("""() => S.receptor && {
+            site: S.receptor.site && S.receptor.site.resName,
+            heavy: S.receptor.site && S.receptor.site.nHeavy,
+            box: S.receptor.box}""")
+        check('a co-crystallised ligand is found and used as the site',
+              sited and sited['site'] == 'LIG' and sited['heavy'] > 5, sited)
+        check('and the box is drawn round the site, not the whole structure',
+              sited['box']['size_x'] < rec['box']['size_x'], sited['box'])
         check('the box honours the cap in the settings',
               max(rec['box']['size_x'], rec['box']['size_y'], rec['box']['size_z']) <= 30,
               rec['box'])
@@ -638,6 +654,30 @@ def main():
             head = (text or '').split('\n')[0]
             check(f'{fmt.upper()} carries every computed column',
                   needle in head and 'm:logP' in head, head[:80])
+
+        print('\nwhere the search engine cannot run')
+        # a host that blocks the service worker (the artifact, a plain static
+        # server) leaves the page without cross-origin isolation. Only Vina
+        # needs that: everything up to the search should still work.
+        plain = browser.new_context(viewport={'width': 1280, 'height': 860},
+                                    bypass_csp=True, service_workers='block')
+        bare = plain.new_page()
+        bare.goto(f'http://127.0.0.1:{PORT}/index.html')
+        bare.wait_for_function("() => document.querySelector('#booting').hidden", timeout=90000)
+        check('the page knows it cannot search',
+              bare.evaluate("() => S.canSearch") is False
+              and 'cross-origin isolation' in bare.eval_on_selector('#dockLine', 'e => e.textContent'))
+        check('but receptor controls stay usable',
+              not bare.eval_on_selector('#pdbCode', 'e => e.disabled')
+              and not bare.eval_on_selector('#btnReceptorFile', 'e => e.disabled'))
+        bare.set_input_files('#receptorFile', str(ROOT / 'tools/fixtures/receptor_with_ligand.pdb'))
+        for _ in range(90):
+            if bare.evaluate("() => !!S.receptor"):
+                break
+            bare.wait_for_timeout(1000)
+        check('a receptor can still be prepared and its site boxed',
+              bare.evaluate("() => !!(S.receptor && S.receptor.site && S.receptor.box.size_x > 0)"))
+        plain.close()
 
         page.screenshot(path='/tmp/pf_ui.png', full_page=False)
         real = [e for e in errors if not any(k in e for k in IGNORE)]

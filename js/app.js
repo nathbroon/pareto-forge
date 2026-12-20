@@ -181,14 +181,18 @@ async function boot() {
   wire();
   applyTheme(savedTheme, true);
 
-  if (typeof SharedArrayBuffer !== 'function' || self.crossOriginIsolated === false) {
-    $('#receptorInfo').innerHTML = '<b>Docking is not available on this copy of the page.</b>'
+  /* Only the search itself needs cross-origin isolation. Fetching a receptor,
+     finding its site and setting the box do not, so they stay available: being
+     able to look at the target is worth something even where Vina cannot run,
+     and disabling the lot made it look as though docking had broken. */
+  S.canSearch = typeof SharedArrayBuffer === 'function' && self.crossOriginIsolated !== false;
+  if (!S.canSearch) {
+    $('#dockLine').hidden = false;
+    $('#dockLine').innerHTML = '<b>The search engine cannot run on this copy of the page.</b>'
       + ' Vina needs cross-origin isolation, which needs COOP and COEP headers or the'
-      + ' service worker that stands in for them. Everything else works; for docking,'
-      + ' use the GitHub Pages copy or serve the repository yourself.';
-    $('#pdbCode').disabled = true;
-    $('#btnReceptor').disabled = true;
-    $('#btnReceptorFile').disabled = true;
+      + ' service worker that stands in for them. Receptors can still be fetched,'
+      + ' prepared and inspected here; to dock, run the repository with'
+      + ' <code>python tools/serve.py</code>, which sends those headers itself.';
   }
 
   Desk.init($('#desk'), {
@@ -486,7 +490,11 @@ function buildPresets() {
   });
 }
 
-const DEFAULT_KEYS = ['mw', 'clogp', 'tpsa', 'hbd', 'hba', 'rotb', 'fsp3', 'qed', 'sync', 'alerts'];
+/* The profile starts with the five properties nearly every project uses, and
+   nothing else. Ten curves on opening is a wall to read before anything has
+   been designed; anything else is one click away under Property, and a preset
+   brings in whatever it needs. */
+const DEFAULT_KEYS = ['mw', 'clogp', 'hba', 'hbd', 'tpsa'];
 
 function buildProfile(presetName) {
   if (presetName) {
@@ -1782,6 +1790,11 @@ let dockCancel = null;
 
 /** Dock a single candidate - the row button's path into a pose window. */
 async function dockOne(c, win) {
+  if (!S.canSearch) {
+    toast('Vina needs cross-origin isolation, which this copy of the page does not have.'
+      + ' Run it with python tools/serve.py to dock.', true);
+    return;
+  }
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
   if (S.docking) { toast('Docking already running.', true); return; }
   await runDocking([c]);
@@ -1800,6 +1813,11 @@ async function dockOne(c, win) {
 
 async function dockTopHits() {
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
+  if (!S.canSearch) {
+    toast('Vina needs cross-origin isolation, which this copy of the page does not have.'
+      + ' Run it with python tools/serve.py to dock.', true);
+    return;
+  }
   /* the selection if there is one, otherwise the best few: docking the whole
      table is never what anyone means */
   const wanted = Math.max(1, S.settings.dockTop === undefined ? 5 : S.settings.dockTop);

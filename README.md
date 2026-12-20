@@ -108,7 +108,11 @@ Three objectives are costly, so they are tiered:
   time limit, because an engine that stops inside WebAssembly without saying so
   would otherwise leave the queue behind it waiting for ever. How many hits,
   how hard Vina searches, how many poses to keep, the seed, the threads, the
-  time limit and the size of the box are all in Settings.
+  time limit and the size of the box are all in Settings. Only the search
+  itself needs cross-origin isolation: where a host will not give it — a page
+  served without COOP and COEP headers and with the service worker blocked —
+  receptors can still be fetched, prepared and inspected, and the page says so
+  rather than disabling the lot.
 * **Novelty**, as one minus the highest Morgan similarity to the starting set.
 
 **Models — predicting your own endpoints**
@@ -200,6 +204,13 @@ The table is sortable, carries the structures and the per-property desirability
 colouring, and switches to a **series** view that finds the common substructure
 of the top hits and highlights it. CSV and SDF out.
 
+**The panes are almost entirely the thing you are looking at.** A header is a
+label rather than a toolbar: no band, no rule, just the kind of chart, what it
+is showing and the count, all dim until the pointer is on the pane. Then the
+title sharpens, the chart kind takes its colour, and the menu and close button
+appear. Everything else — axes, colouring, properties, scale, split — is behind
+that menu.
+
 **Structure panes.** 3D sits on the same desk as the plots and the table, so
 what you are looking at is beside the numbers rather than on top of them. A pane
 can also be sent to a window of its own for a second screen — closing that
@@ -236,6 +247,11 @@ carries its own colour key, per-structure visibility, drawing style and hydrogen
 toggle, and an `add` menu for the obvious things — the query, the selected hit,
 the best five, every pose docked so far. An empty panel says what it is waiting
 for rather than showing nothing.
+
+**The profile starts with five properties** — molecular weight, cLogP, HBA,
+HBD and TPSA — and nothing else. Ten curves to read before anything has been
+designed is a wall; everything else is one click away under *Property*, and a
+preset brings in whatever it needs.
 
 **The profile.** Each property is one line: its name, the curve, and a menu.
 The curve is the control — drag its handles to set the window — and the four

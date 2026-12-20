@@ -118,6 +118,18 @@ efficiency and a pose come back, that a search past its time limit gives up
 instead of hanging, and that the search runs in a worker rather than in the
 page.
 
+Two receptor fixtures, not one: `mini_receptor.pdb` has no ligand, so the box
+covers the whole structure, and `receptor_with_ligand.pdb` has one, so the site
+is found and boxed around. The second exists because the first was for a while
+the only path under test — and the site path is the one anybody with a real PDB
+code actually takes.
+
+The suite also opens the page a second time in a context with the service
+worker blocked, which is what a host that will not serve COOP and COEP looks
+like. Vina cannot run there, but fetching a receptor, finding its site and
+setting the box can, and the test holds those controls open: disabling them
+along with the search made it look as though docking had broken altogether.
+
 That last check earns its place. The worker was awaiting `.ready` on what this
 Emscripten build already returns as a promise, so it threw, and every search
 quietly fell back to running in the page — which finishes, but freezes
