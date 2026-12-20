@@ -222,28 +222,34 @@
   .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
 
   /* -------------------------------------------------------- strategy */
-  .strat{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-  .scard{padding:8px 9px;border-radius:9px;background:var(--card);border:1px solid var(--line);
-         cursor:pointer}
-  .scard:hover{border-color:var(--line2)}
-  .scard.on{border-color:var(--accent);background:var(--sel)}
-  .scard .n{font-weight:600;font-size:12.5px}
-  .scard .d{font-size:11px;color:var(--dim);margin-top:2px;line-height:1.35}
+  .strat{margin:4px 0 2px}
+  .strat select{width:100%;padding:7px 9px;border-radius:8px;background:var(--card2);
+        border:1px solid var(--line);color:var(--ink);font-size:12.5px}
+  .strat .hint{margin:5px 2px 0}
 
   /* ---------------------------------------------------------- curves */
   .curves{display:flex;flex-direction:column;gap:3px}
-  .curve{padding:5px 7px 4px;border-radius:9px;border:1px solid transparent}
+  .curve{padding:3px 7px 2px;border-radius:9px;border:1px solid transparent}
   .curve:hover{background:var(--hover);border-color:var(--line)}
   .curve.off{opacity:.42}
-  .crow{display:flex;align-items:center;gap:8px;font-size:11.5px}
-  .crow .nm{width:62px;color:var(--ink);font-weight:600;cursor:pointer}
-  .crow .nm small{display:block;font-weight:400;color:var(--dim);font-size:10px}
-  .crow input[type=number]{width:52px;padding:3px 5px;font-size:11px;text-align:center;
-                           font-family:var(--mono)}
-  .crow .w{width:46px}
+  .crow{display:flex;align-items:center;gap:6px;font-size:11.5px;min-height:20px}
+  .crow .nm{color:var(--ink);font-weight:600;cursor:pointer;white-space:nowrap}
+  .crow .nm small{font-weight:400;color:var(--dim);font-size:10px}
   .crow .sp{flex:1}
-  .crow .hardbox{display:flex;align-items:center;gap:3px;color:var(--dim);font-size:10px}
-  .curve canvas{width:100%;height:42px;margin-top:3px;display:block;cursor:ew-resize}
+  .crow .cmore{opacity:0;transition:opacity .12s}
+  .curve:hover .cmore,.curve:focus-within .cmore{opacity:1}
+  /* the numbers behind a curve, in a panel that is not there until asked for */
+  .cpop{position:fixed;z-index:9200;min-width:214px;padding:7px;border-radius:11px;
+        background:var(--card);border:1px solid var(--line2);box-shadow:var(--shadow)}
+  .cgrid{display:grid;gap:4px}
+  .cfield{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink2)}
+  .cfield>span{flex:1;white-space:nowrap}
+  .cfield input[type=number]{width:72px;padding:3px 6px;font-size:11.5px;text-align:right;
+        border-radius:6px;background:var(--card2);border:1px solid var(--line);color:var(--ink)}
+  .cfield.wide{margin-top:7px;padding-top:7px;border-top:1px solid var(--line)}
+  .cfield.wide>span{flex:none}
+  .cpop .btn.wide{width:100%;margin-top:7px;justify-content:center}
+  .curve canvas{width:100%;height:34px;margin-top:1px;display:block;cursor:ew-resize}
 
   .modes{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 8px}
 
@@ -413,12 +419,17 @@
   .desk.free>.pane>header{cursor:move;user-select:none}
   .desk.free>.pane.rolled>.pbody{display:none}
   .desk.free>.pane.rolled{height:auto !important}
-  .rz{position:absolute;z-index:3}
+  /* Resize handles exist only on a free-floating pane, and they sit in a
+     margin of its own rather than over the content: an edge strip laid across
+     a scrollbar makes the scrollbar impossible to grab. */
+  .rz{display:none;position:absolute;z-index:6}
+  .desk.free>.pane{padding:0 7px 7px 0}
+  .desk.free>.pane>.rz{display:block}
   .rz.e{top:0;right:0;width:7px;height:100%;cursor:ew-resize}
   .rz.s{left:0;bottom:0;height:7px;width:100%;cursor:ns-resize}
-  .rz.se{right:0;bottom:0;width:15px;height:15px;cursor:nwse-resize}
-  .rz.w{top:0;left:0;width:7px;height:100%;cursor:ew-resize}
-  .rz.n{top:0;left:0;height:7px;width:100%;cursor:ns-resize}
+  .rz.se{right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize}
+  .rz.w{top:0;left:0;width:4px;height:100%;cursor:ew-resize}
+  .rz.n{top:0;left:0;height:4px;width:100%;cursor:ns-resize}
   .snapguide{position:absolute;z-index:2;border:1px dashed var(--accent);
         background:var(--band);border-radius:var(--r);pointer-events:none}
 

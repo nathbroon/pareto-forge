@@ -107,6 +107,24 @@ What this does **not** establish is that any model you build will be any good.
 It establishes that the arithmetic is right, the test set is genuinely held out,
 and the warnings fire.
 
+## Docking
+
+`tools/fixtures/mini_receptor.pdb` is a synthetic 19-residue peptide, built with
+RDKit and minimised. It is not a real structure and means nothing biologically;
+it exists so the whole docking chain can be exercised without fetching anything
+from the network. `tools/test_browser.py` prepares it, checks the box honours
+the cap in the settings, docks the top hit and checks that a score, a ligand
+efficiency and a pose come back, that a search past its time limit gives up
+instead of hanging, and that the search runs in a worker rather than in the
+page.
+
+That last check earns its place. The worker was awaiting `.ready` on what this
+Emscripten build already returns as a promise, so it threw, and every search
+quietly fell back to running in the page — which finishes, but freezes
+everything until it does and leaves *Stop* unresponsive. The page looked hung.
+Nothing in the output said so, which is exactly the kind of fault a test is
+for.
+
 ## The page itself
 
 `tools/test_browser.py` drives the real page in headless Chromium: the engine

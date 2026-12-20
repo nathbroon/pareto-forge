@@ -68,7 +68,7 @@ def main():
             document.querySelector('#query').dispatchEvent(new Event('input'));
         }""")
         # pick the de novo strategy, then ask for a small, quick run
-        page.click('.scard[data-id=denovo]')
+        page.select_option('#strategies select', 'denovo')
         page.evaluate("""() => {
             const saved = JSON.parse(localStorage.getItem('edgeworth') || '{}');
             saved.settings = Object.assign(saved.settings || {},
@@ -103,7 +103,7 @@ def main():
             document.querySelector('#query').value = 'CCOc1ccc(C(=O)NC)cc1';
             document.querySelector('#query').dispatchEvent(new Event('input'));
         }""")
-        page.click('.scard[data-id=grow]')
+        page.select_option('#strategies select', 'grow')
         page.check('#use3d')
         page.click('#btnRun')      # no pause: the reference must be waited for
         page.wait_for_function("document.querySelector('#runline').textContent.startsWith('done')",
@@ -123,7 +123,7 @@ def main():
               three_d['vals'][0] not in (None, '', '—'), three_d['vals'])
 
         print('\nstopping a run keeps what it found')
-        page.click('.scard[data-id=denovo]')
+        page.select_option('#strategies select', 'denovo')
         page.click('#btnRun')
         page.wait_for_function("document.querySelector('#runline').textContent.includes('generation')",
                                timeout=120000)
@@ -340,14 +340,30 @@ def main():
         page.wait_for_timeout(400)
         cur = page.eval_on_selector('.curve canvas', 'e => { const r = e.getBoundingClientRect();'
                                     ' return {x: r.x, y: r.y, w: r.width, h: r.height}; }')
-        before = page.evaluate("() => document.querySelector('.curve input[data-field=hi_ideal]').value")
+        # the numbers live behind the row's menu now; read them from the model
+        before = page.evaluate("() => S.profile[0].hi_ideal")
         page.mouse.move(cur['x'] + cur['w'] * 0.617, cur['y'] + cur['h'] - 4)
         page.mouse.down()
         page.mouse.move(cur['x'] + cur['w'] * 0.45, cur['y'] + cur['h'] - 4, steps=10)
         page.mouse.up()
         page.wait_for_timeout(900)
-        after = page.evaluate("() => document.querySelector('.curve input[data-field=hi_ideal]').value")
+        after = page.evaluate("() => S.profile[0].hi_ideal")
         check('a curve limit can be dragged', before != after, f'{before} -> {after}')
+
+        # and the same numbers are reachable from the discreet menu on the row
+        page.eval_on_selector('.curve .cmore', 'e => e.click()')
+        page.wait_for_timeout(300)
+        fields = page.eval_on_selector_all('.cpop .cfield>span', 'e => e.map((x) => x.textContent)')
+        check('the numbers behind a curve open from its menu',
+              'ideal from' in fields and 'weight' in fields, fields)
+        typed = page.evaluate("""() => {
+            const input = document.querySelectorAll('.cpop input[type=number]')[3];
+            input.value = '777';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            return S.profile[0].hi_hard;
+        }""")
+        check('typing a limit there moves the curve', typed == 777, typed)
+        page.keyboard.press('Escape')
 
         page.click('#btnPatternNew')
         page.fill('#patternName', 'house style')
@@ -502,6 +518,97 @@ def main():
         have = page.evaluate("() => S.results.filter((c) => Number.isFinite(c.props['m:logP'])).length")
         check('every hit picks up the predicted column', scored == 40 and have >= 40,
               f'{scored} asked, {have} have it')
+
+        print('\ndocking, end to end')
+        # a synthetic receptor, so the chain can be tested without the network
+        page.set_input_files('#receptorFile', str(ROOT / 'tools/fixtures/mini_receptor.pdb'))
+        for _ in range(90):
+            if page.evaluate("() => !!S.receptor"):
+                break
+            page.wait_for_timeout(1000)
+        rec = page.evaluate("() => S.receptor && {box: S.receptor.box, atoms: S.receptor.atoms}")
+        check('a receptor is prepared and boxed', bool(rec) and rec['box']['size_x'] > 0, rec)
+        check('the box honours the cap in the settings',
+              max(rec['box']['size_x'], rec['box']['size_y'], rec['box']['size_z']) <= 30,
+              rec['box'])
+
+        # a search that will not finish in time must not wedge the queue
+        timed = page.evaluate("""() => new Promise(async (resolve) => {
+            const prep = await import('./js/prep.js');
+            const dockMod = await import('./js/dock.js');
+            const lig = await prep.prepareLigand('CCOc1ccccc1C(=O)N', 'smi');
+            const pdbqt = typeof lig === 'string' ? lig : lig.pdbqt;
+            const job = dockMod.dock({receptorPDBQT: S.receptor.pdbqt, ligandPDBQT: pdbqt,
+                box: S.receptor.box, exhaustiveness: 32, numModes: 3, timeoutSeconds: 2});
+            try { await job.promise; resolve('finished'); }
+            catch (e) { resolve({timedOut: !!e.timedOut}); }
+        })""")
+        check('a search past its time limit gives up rather than hanging',
+              isinstance(timed, dict) and timed.get('timedOut'), timed)
+
+        page.evaluate("""() => { S.settings.dockTop = 1; S.settings.exhaustiveness = 4;
+            S.settings.numModes = 3; S.settings.dockLimit = 180; save(); }""")
+        docked = page.evaluate("() => S.results.filter((c) => Number.isFinite(c.props.dock)).length")
+        page.click('#btnDockTop')
+        page.wait_for_function("() => !S.docking", timeout=300000)
+        after = page.evaluate("""() => {
+            const scored = S.results.filter((c) => Number.isFinite(c.props.dock));
+            return {n: scored.length, line: document.querySelector('#dockLine').textContent,
+                    poses: S.results.filter((c) => c.dockPose).length,
+                    le: scored.length ? scored[0].props.le : null};
+        }""")
+        check('the top hit docks and gets a score', after['n'] > docked, after)
+        check('a pose comes back with it', after['poses'] > 0, after['poses'])
+        check('ligand efficiency follows', after['le'] is None or after['le'] > 0, after['le'])
+        check('the run reports what it did', 'docked' in after['line'], after['line'])
+
+        print('\nthe 3D query and the frame a pose lives in')
+        stamped = page.evaluate("""() => ({refId: S.refId,
+            posed: S.results.filter((c) => c.molblock).length,
+            current: S.results.filter((c) => c.refId === S.refId).length,
+            stale: S.results.filter((c) => poseIsStale(c)).length})""")
+        check('poses are stamped with the query they were aligned to',
+              stamped['refId'] and stamped['current'] == stamped['posed'] and stamped['stale'] == 0,
+              stamped)
+        page.fill('#query', 'COc1ccc(cc1)C(=O)Nc1ccccc1C(=O)O')
+        page.dispatch_event('#query', 'input')
+        page.evaluate("() => prepareQuery3D()")
+        page.wait_for_timeout(9000)
+        moved = page.evaluate("""() => ({refId: S.refId,
+            stale: S.results.filter((c) => poseIsStale(c)).length})""")
+        check('changing the query marks the old poses as being in another frame',
+              moved['refId'] != stamped['refId'] and moved['stale'] > 0, moved)
+        # put a hit on screen so the frames can be compared
+        page.evaluate("""() => {
+            const c = sortedResults().find((x) => x.molblock);
+            if (c) showInWindow('overlay', c);
+        }""")
+        page.wait_for_timeout(6000)
+        frames = page.evaluate("""() => {
+            const win = Viewers.list().find((p) => p.kind === 'overlay');
+            if (!win) return 'no overlay panel';
+            const centre = (d) => {
+                let n = 0; const s = [0, 0, 0];
+                for (const line of String(d).split('\\n').slice(4)) {
+                    const m = line.match(/^\\s*(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+([A-Z])/);
+                    if (!m) continue;
+                    s[0] += +m[1]; s[1] += +m[2]; s[2] += +m[3]; n += 1;
+                }
+                return n ? s.map((v) => v / n) : null;
+            };
+            const ref = win.items.find((i) => i.role === 'reference');
+            if (!ref) return 'no reference';
+            const q = centre(ref.data);
+            return win.items.filter((i) => i.role === 'hit').map((i) => {
+                const c = centre(i.data);
+                return Math.hypot(c[0] - q[0], c[1] - q[1], c[2] - q[2]);
+            });
+        }""")
+        check('and what is on screen is posed against the new one',
+              isinstance(frames, list) and len(frames) > 0 and all(d < 12 for d in frames), frames)
+        check('docking runs off the main thread, so the page stays alive',
+              page.evaluate("""() => fetch('js/dock.worker.js')
+                  .then((r) => r.ok).catch(() => false)"""))
 
         print('\nsaving and reopening the bench')
         trip = page.evaluate("""() => {

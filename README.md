@@ -102,7 +102,13 @@ Three objectives are costly, so they are tiered:
   the ones that were overlaid, rather than being given a zero it never earned.
 * **Docking** with AutoDock Vina, run on the hits you choose, never on the whole
   population: it is far too slow for that, and pretending otherwise would be
-  dishonest about what a browser can do.
+  dishonest about what a browser can do. It runs in a worker, so the page keeps
+  drawing and *Stop* keeps working while a search is going; it docks the
+  selection if there is one and the best few otherwise; and every search has a
+  time limit, because an engine that stops inside WebAssembly without saying so
+  would otherwise leave the queue behind it waiting for ever. How many hits,
+  how hard Vina searches, how many poses to keep, the seed, the threads, the
+  time limit and the size of the box are all in Settings.
 * **Novelty**, as one minus the highest Morgan similarity to the starting set.
 
 **Models — predicting your own endpoints**
@@ -230,6 +236,11 @@ carries its own colour key, per-structure visibility, drawing style and hydrogen
 toggle, and an `add` menu for the obvious things — the query, the selected hit,
 the best five, every pose docked so far. An empty panel says what it is waiting
 for rather than showing nothing.
+
+**The profile.** Each property is one line: its name, the curve, and a menu.
+The curve is the control — drag its handles to set the window — and the four
+limits, the weight, the uncertainty and the filter switch are behind the menu,
+for when you know the number you want rather than the shape.
 
 **The interface.** Commands live in a menu bar named for the work rather than
 for the filesystem — Bench, Design, Models, Views — and everything else is an

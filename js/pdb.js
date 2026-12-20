@@ -144,7 +144,7 @@ export function centroid(atoms) {
 }
 
 /** Docking box enclosing the given atoms, padded, clamped to sane sizes. */
-export function boxForAtoms(atoms, pad = 5.0) {
+export function boxForAtoms(atoms, pad = 5.0, cap = 30) {
   const mn = { x: Infinity, y: Infinity, z: Infinity };
   const mx = { x: -Infinity, y: -Infinity, z: -Infinity };
   for (const a of atoms) {
@@ -152,7 +152,7 @@ export function boxForAtoms(atoms, pad = 5.0) {
     mn.y = Math.min(mn.y, a.y); mx.y = Math.max(mx.y, a.y);
     mn.z = Math.min(mn.z, a.z); mx.z = Math.max(mx.z, a.z);
   }
-  const clamp = (v) => Math.min(30, Math.max(16, Math.round(v * 10) / 10));
+  const clamp = (v) => Math.min(cap, Math.max(Math.min(16, cap), Math.round(v * 10) / 10));
   return {
     center_x: round3((mn.x + mx.x) / 2),
     center_y: round3((mn.y + mx.y) / 2),

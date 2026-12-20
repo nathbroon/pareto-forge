@@ -43,7 +43,10 @@ function buildParams(opts) {
  * @returns {{promise: Promise, cancel: function, inWorker: boolean}}
  */
 export function dock(opts) {
-  const { receptorPDBQT, ligandPDBQT, onLog = () => {}, onProgress = () => {} } = opts;
+  const {
+    receptorPDBQT, ligandPDBQT, onLog = () => {}, onProgress = () => {},
+    timeoutSeconds = 0,
+  } = opts;
   const params = buildParams(opts);
   const started = performance.now();
 
@@ -51,9 +54,29 @@ export function dock(opts) {
   let cancelled = false;
   let settled = false;
   let abort = null;
+  let timer = null;
 
   const promise = new Promise((resolve, reject) => {
-    const finish = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    const finish = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      fn(v);
+    };
+
+    /* A search that never comes back is worse than one that fails: the engine
+       can abort inside WebAssembly without calling back, and then the queue
+       behind it waits for ever. Past the limit the worker is killed and the
+       ligand is reported as timed out, so the rest of the queue runs. */
+    if (timeoutSeconds > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        if (worker) { try { worker.terminate(); } catch (e) { /* gone */ } worker = null; }
+        const e = new Error(`gave up after ${timeoutSeconds}s`);
+        e.timedOut = true;
+        finish(reject, e);
+      }, timeoutSeconds * 1000);
+    }
     abort = () => {
       const e = new Error('Search stopped');
       e.cancelled = true;
@@ -103,6 +126,7 @@ export function dock(opts) {
     inWorker: !!worker,
     cancel() {
       cancelled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
       if (worker) { worker.terminate(); worker = null; }
       if (abort) abort();
     },

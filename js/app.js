@@ -98,6 +98,31 @@ const SETTINGS = [
     help: 'The same seed and the same settings give the same run.' },
 ];
 
+/* Docking has its own knobs because its costs are nothing like the rest of the
+   run: seconds to minutes for one molecule, against milliseconds for a
+   property. The defaults are deliberately modest. */
+const DOCK_KNOBS = [
+  { id: 'dockTop', label: 'Hits to dock', min: 1, max: 50, step: 1, value: 5,
+    help: 'Docking is the slow step, so it runs on the best few rather than on'
+      + ' everything.' },
+  { id: 'exhaustiveness', label: 'Exhaustiveness', min: 1, max: 32, step: 1, value: 8,
+    help: 'How hard Vina searches. Time goes up roughly in step with it; 8 is'
+      + ' Vina\'s own default and 4 is usually enough for triage.' },
+  { id: 'numModes', label: 'Poses kept', min: 1, max: 9, step: 1, value: 3 },
+  { id: 'dockSeed', label: 'Docking seed', min: 1, max: 99999, step: 1, value: 42,
+    help: 'The same seed, settings and receptor give the same poses.' },
+  { id: 'dockThreads', label: 'Threads', min: 1, max: 8, step: 1, value: 4,
+    help: 'More than the machine has cores does not help.' },
+  { id: 'dockLimit', label: 'Time limit per hit (s)', min: 0, max: 900, step: 15, value: 120,
+    help: 'The engine can stop inside WebAssembly without saying so; past this'
+      + ' the ligand is given up on and the queue carries on. Zero means wait.' },
+  { id: 'boxPad', label: 'Box padding (Å)', min: 0, max: 12, step: 0.5, value: 5, dp: 1,
+    help: 'How far the search box reaches beyond the site.' },
+  { id: 'boxMax', label: 'Largest box edge (Å)', min: 12, max: 40, step: 1, value: 30,
+    help: 'A box much bigger than the pocket wastes most of the search on'
+      + ' solvent.' },
+];
+
 /* ------------------------------------------------------------ boot */
 
 /* Settings written before the rename live under the old slug; move them across
@@ -225,12 +250,16 @@ function onWorker(ev) {
       break;
     case 'progress': onProgress(m); break;
     case 'done': onDone(m); break;
-    case 'reference':
+    case 'reference': {
+      const was = S.refId;
+      S.refId = m.info && m.info.refId ? m.info.refId : S.refId;
       S.queryInfo = m.info;
       S.queryPoints = m.info.points || null;
       renderQueryCard();
+      if (was && S.refId !== was) rePoseOverlays();
       if (S.refResolve) { S.refResolve(m.info); S.refResolve = null; }
       break;
+    }
     case 'conformer':
       S.queryMolblock = m.molblock;
       if (m.id === 'query') {
@@ -262,25 +291,38 @@ function onWorker(ev) {
 
 /* ------------------------------------------------------------ strategies */
 
+/* The search space is one line: which approach, and a sentence saying what it
+   does. Seven cards took a third of the rail to say the same thing. */
+const STRATEGY_NOTES = {
+  library: 'Score a set you already have.',
+  enumerate: 'A scaffold with attachment points, times your R-group lists.',
+  reaction: 'Reagent lists through a reaction SMARTS.',
+  grow: 'Add fragments to a seed, keeping the best as you go.',
+  link: 'Join two fragments through a linker library.',
+  transform: 'Single-point medicinal-chemistry changes, one step at a time.',
+  denovo: 'A graph genetic algorithm: crossover and mutation on whole molecules.',
+};
+
 function buildStrategies() {
   const host = $('#strategies');
   host.innerHTML = '';
-  const notes = {
-    library: 'Score a set you already have.',
-    enumerate: 'A scaffold with attachment points, times your R-group lists.',
-    reaction: 'Reagent lists through a reaction SMARTS.',
-    grow: 'Add fragments to a seed, keeping the best as you go.',
-    link: 'Join two fragments through a linker library.',
-    transform: 'Single-point medicinal-chemistry changes, one step at a time.',
-    denovo: 'A graph genetic algorithm: crossover and mutation on whole molecules.',
-  };
-  Object.entries(Generate.STRATEGIES).forEach(([id, s]) => {
-    host.appendChild(el('div', {
-      class: `scard${S.strategy === id ? ' on' : ''}`,
-      'data-id': id,
-      onclick: () => { S.strategy = id; buildStrategies(); buildStratOptions(); buildSettings(); save(); },
-    }, `<div class="n">${s.label}</div><div class="d">${notes[id] || ''}</div>`));
+  const pick = el('select', {
+    id: 'strategy',
+    'data-tip': 'How candidates are made',
+    onchange: () => {
+      S.strategy = pick.value;
+      buildStrategies();
+      buildStratOptions();
+      buildSettings();
+      save();
+    },
   });
+  Object.entries(Generate.STRATEGIES).forEach(([id, s]) => {
+    pick.appendChild(el('option', { value: id }, s.label));
+  });
+  pick.value = S.strategy;
+  host.appendChild(pick);
+  host.appendChild(el('p', { class: 'hint' }, STRATEGY_NOTES[S.strategy] || ''));
   buildStratOptions();
 }
 
@@ -462,28 +504,11 @@ function renderCurves() {
   host.innerHTML = '';
   S.profile.forEach((spec, i) => {
     const row = el('div', { class: `curve${spec.use ? '' : ' off'}` });
-    const num = (field, width) => el('input', {
-      type: 'number',
-      'data-field': field,
-      value: spec[field] === null || spec[field] === undefined ? '' : spec[field],
-      step: 'any',
-      style: width ? `width:${width}px` : null,
-      title: field.replace('_', ' '),
-      onchange: (e) => {
-        const v = e.target.value === '' ? null : Number(e.target.value);
-        spec[field] = v;
-        if (field === 'weight') spec.use = v > 0;
-        drawCurve(row.querySelector('canvas'), spec);
-        row.classList.toggle('off', !spec.use);
-        save();
-        if (S.results.length) rescore();
-      },
-    });
     const head = el('div', { class: 'crow' });
     head.append(
       el('span', {
         class: 'nm',
-        title: `${spec.label} — click to turn off`,
+        'data-tip': `${spec.label} — click to score or stop scoring it`,
         onclick: () => {
           spec.use = !spec.use;
           if (spec.use && !spec.weight) spec.weight = 1;
@@ -491,42 +516,106 @@ function renderCurves() {
           save();
           if (S.results.length) rescore();
         },
-      }, `${spec.short}<small>${spec.use ? 'scored' : 'reported'}</small>`),
-      num('lo_hard'), num('lo_ideal'), num('hi_ideal'), num('hi_hard'),
+      }, `${spec.short}${spec.use && spec.weight !== 1 ? ` <small>×${spec.weight}</small>` : ''}`),
       el('span', { class: 'sp' }),
-      num('weight', 46),
+      el('span', { class: 'handleval' }, ''),
     );
-    const drop = el('span', {
-      class: 'hardbox',
-      title: 'Treat the outer limits as a filter rather than a penalty',
+    const more = el('button', {
+      class: 'pico cmore',
+      'data-tip': 'The numbers behind this curve',
+      onclick: (e) => openNumbers(spec, i, e.currentTarget, row),
     });
-    const cb = el('input', {
-      type: 'checkbox',
-      onchange: (e) => { spec.hard = e.target.checked; save(); if (S.results.length) rescore(); },
-    });
-    cb.checked = !!spec.hard;
-    drop.append(cb, document.createTextNode('filter'));
-    head.append(drop);
-    head.append(el('span', {
-      class: 'hardbox',
-      title: 'Remove this property from the profile',
-      onclick: () => { S.profile.splice(i, 1); renderCurves(); save(); },
-      style: 'cursor:pointer',
-    }, '✕'));
-    head.append(el('span', { class: 'handleval' }, ''));
+    more.append(UI.icon('menu', 13));
+    head.append(more);
     row.append(head);
     const cv = el('canvas');
     row.append(cv);
     bindCurve(cv, spec, row);
-    if (S.model.mode === 'probabilistic') {
-      const sig = el('div', { class: 'crow' });
-      sig.append(el('span', { class: 'nm' }, '<small>uncertainty ±</small>'), num('sigma', 56));
-      row.append(sig);
-    }
     host.append(row);
     drawCurve(cv, spec);
   });
   $('#profileCount').textContent = `${S.profile.filter((p) => p.use).length} scored`;
+}
+
+/* The four limits, the weight and the rest, in a small panel under the row.
+   Dragging the handles is how most people set a window; this is for when you
+   know the number you want, and it stays out of the way until then. */
+function openNumbers(spec, index, anchor, row) {
+  closeNumbers();
+  const pop = el('div', { class: 'cpop' });
+  const redraw = () => {
+    drawCurve(row.querySelector('canvas'), spec);
+    row.classList.toggle('off', !spec.use);
+    save();
+    if (S.results.length) rescore();
+  };
+  const field = (label, key, hint) => {
+    const wrap = el('label', { class: 'cfield', 'data-tip': hint || '' });
+    const input = el('input', {
+      type: 'number',
+      step: 'any',
+      value: spec[key] === null || spec[key] === undefined ? '' : spec[key],
+      oninput: (e) => {
+        const v = e.target.value === '' ? null : Number(e.target.value);
+        spec[key] = v;
+        if (key === 'weight') spec.use = v > 0;
+        redraw();
+      },
+    });
+    wrap.append(el('span', {}, label), input);
+    return wrap;
+  };
+  pop.append(
+    el('div', { class: 'mhead' }, spec.label),
+    el('div', { class: 'cgrid' },),
+  );
+  const grid = pop.querySelector('.cgrid');
+  grid.append(
+    field('fails below', 'lo_hard', 'Below this the candidate scores zero'),
+    field('ideal from', 'lo_ideal', 'Where full desirability starts'),
+    field('ideal to', 'hi_ideal', 'Where full desirability ends'),
+    field('fails above', 'hi_hard', 'Above this the candidate scores zero'),
+    field('weight', 'weight', 'How much this property counts; zero reports it without scoring'),
+  );
+  if (S.model.mode === 'probabilistic') {
+    grid.append(field('uncertainty ±', 'sigma', 'The error bar on this property'));
+  }
+  const filter = el('label', { class: 'cfield wide', 'data-tip': 'Treat the outer limits as a filter rather than a penalty' });
+  const cb = el('input', { type: 'checkbox', onchange: (e) => { spec.hard = e.target.checked; redraw(); } });
+  cb.checked = !!spec.hard;
+  filter.append(cb, el('span', {}, 'hard filter, not a penalty'));
+  pop.append(filter);
+  pop.append(el('button', {
+    class: 'btn danger wide',
+    onclick: () => { S.profile.splice(index, 1); closeNumbers(); renderCurves(); save(); },
+  }, 'Remove from the profile'));
+
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  const w = pop.offsetWidth;
+  pop.style.left = `${Math.round(Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+  pop.style.top = `${Math.round(Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 8))}px`;
+  S.numbersPop = pop;
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onNumbersAway, true);
+    document.addEventListener('keydown', onNumbersKey, true);
+  }, 0);
+}
+
+function closeNumbers() {
+  if (!S.numbersPop) return;
+  S.numbersPop.remove();
+  S.numbersPop = null;
+  document.removeEventListener('pointerdown', onNumbersAway, true);
+  document.removeEventListener('keydown', onNumbersKey, true);
+}
+
+function onNumbersAway(e) {
+  if (S.numbersPop && !S.numbersPop.contains(e.target)) closeNumbers();
+}
+
+function onNumbersKey(e) {
+  if (e.key === 'Escape') closeNumbers();
 }
 
 /** One place to read a theme colour from the stylesheet. */
@@ -539,7 +628,7 @@ function css(name) {
    rather set a window than by typing four numbers. The numbers stay, and the
    two stay in step. */
 const CURVE_FIELDS = ['lo_hard', 'lo_ideal', 'hi_ideal', 'hi_hard'];
-const CURVE_H = 42;
+const CURVE_H = 34;
 
 function curveSpan(spec) {
   const vals = CURVE_FIELDS.map((k) => spec[k])
@@ -771,8 +860,7 @@ function buildSettings() {
   host.append(el('p', { class: 'hint' },
     'By time of day is light between 07:00 and 19:00 on this machine\'s clock.'));
 
-  group('This run');
-  SETTINGS.filter((cfg) => !cfg.when || cfg.when.includes(S.strategy)).forEach((cfg) => {
+  const knob = (cfg) => {
     if (S.settings[cfg.id] === undefined) S.settings[cfg.id] = cfg.value;
     const row = el('div', { style: 'margin:7px 0' });
     const head = el('div', { class: 'crow' });
@@ -798,7 +886,16 @@ function buildSettings() {
     row.append(head, range);
     if (cfg.help) row.append(el('p', { class: 'hint' }, cfg.help));
     host.append(row);
-  });
+  };
+
+  group('This run');
+  SETTINGS.filter((cfg) => !cfg.when || cfg.when.includes(S.strategy)).forEach(knob);
+
+  group('Docking');
+  host.append(el('p', { class: 'hint' },
+    'One hit takes seconds to minutes, depending on the box, the receptor and'
+    + ' how hard Vina is told to look.'));
+  DOCK_KNOBS.forEach(knob);
 
   group('Engine');
   host.append(el('p', { class: 'hint' },
@@ -1078,7 +1175,8 @@ function rescore() {
   /* the worker scores properties; the 3D data belongs to the page and would be
      lost on the round trip, so it is held here and put back */
   S.carry = new Map(S.results.map((c) => [c.smiles, {
-    molblock: c.molblock, dockPose: c.dockPose, points: c.points,
+    molblock: c.molblock, dockPose: c.dockPose, points: c.points, refId: c.refId,
+    dockModes: c.dockModes, dockNote: c.dockNote,
   }]));
   S.worker.postMessage({
     cmd: 'score',
@@ -1234,6 +1332,7 @@ function renderTable() {
     tr.append(acts);
     const notes = [];
     if (!c.ok) notes.push(`<span class="vio">fails ${c.violations.join(', ')}</span>`);
+    if (c.dockNote) notes.push(`<span style="color:var(--bad)">${c.dockNote}</span>`);
     if (c.outside && c.outside.length) {
       notes.push('<span style="color:var(--warm)">outside the domain of '
         + `${c.outside.join(', ')}</span>`);
@@ -1453,12 +1552,15 @@ function showInWindow(kind, c) {
     );
     return;
   }
-  if (c.molblock) {
+  if (c.molblock && !poseIsStale(c)) {
     addHitToPanel(win, 'overlay', c);
     return;
   }
-  /* never been through the 3D tier: do it now, for this one molecule */
-  toast(`Building the overlay for #${c.rank}…`);
+  /* never been through the 3D tier, or posed against a query that has since
+     changed: overlay it against the reference that is live now */
+  toast(poseIsStale(c)
+    ? `Posing #${c.rank} against the current 3D query…`
+    : `Building the overlay for #${c.rank}…`);
   S.pendingOverlay = S.pendingOverlay || {};
   S.pendingOverlay[c.smiles] = win.id;
   S.worker.postMessage({
@@ -1469,8 +1571,36 @@ function showInWindow(kind, c) {
   });
 }
 
+/* The 3D query has changed, so everything an overlay panel is showing was
+   posed against something else. Put the new query in, take the old poses out,
+   and ask for each of them again against the reference that is live now. */
+function rePoseOverlays() {
+  const panels = Viewers.list().filter((p) => p.kind === 'overlay');
+  if (!panels.length) return;
+  let asked = 0;
+  for (const win of panels) {
+    seedReferences(win);
+    for (const item of win.items.filter((i) => i.role === 'hit')) {
+      const c = S.results.find((x) => x.smiles === item.key.replace(/^overlay:/, ''));
+      Viewers.removeItem(win, item.key);
+      if (!c) continue;
+      S.pendingOverlay = S.pendingOverlay || {};
+      S.pendingOverlay[c.smiles] = win.id;
+      S.worker.postMessage({
+        cmd: 'overlay',
+        id: c.smiles,
+        smiles: c.smiles,
+        settings: { nConfs: Math.max(3, S.settings.nConfs || 3), seed: S.settings.seed || 42 },
+      });
+      asked += 1;
+    }
+  }
+  if (asked) toast(`The 3D query changed — posing ${asked} structure${asked > 1 ? 's' : ''} again.`);
+}
+
 function onOverlayResult(m) {
   const c = S.results.find((x) => x.smiles === m.smiles);
+  if (c && m.result && m.result.refId) c.refId = m.result.refId;
   const winId = (S.pendingOverlay || {})[m.smiles];
   delete (S.pendingOverlay || {})[m.smiles];
   if (!c) return;
@@ -1607,7 +1737,9 @@ async function prepareReceptor(text, name) {
        around the box are protonated - the whole crystal form would take
        minutes and Vina never looks outside the box anyway. */
     const info = pdb.prepareReceptor(atoms);
-    const box = info.site ? info.site.box : pdb.boxForAtoms(info.receptorAtoms);
+    const pad = S.settings.boxPad === undefined ? 5 : S.settings.boxPad;
+    const cap = S.settings.boxMax === undefined ? 30 : S.settings.boxMax;
+    const box = pdb.boxForAtoms(info.site ? info.site.heavyAtoms : info.receptorAtoms, pad, cap);
     const residues = pdb.groupResidues(info.dockingAtoms);
     const centre = { x: box.center_x, y: box.center_y, z: box.center_z };
     const prepared = await prep.prepareReceptorPDBQT(residues, {
@@ -1668,8 +1800,13 @@ async function dockOne(c, win) {
 
 async function dockTopHits() {
   if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
-  const n = Math.min(12, S.results.length);
-  await runDocking(sortedResults().slice(0, n));
+  /* the selection if there is one, otherwise the best few: docking the whole
+     table is never what anyone means */
+  const wanted = Math.max(1, S.settings.dockTop === undefined ? 5 : S.settings.dockTop);
+  const picked = S.selection && S.selection.size
+    ? sortedResults().filter((c) => S.selection.has(c.smiles))
+    : sortedResults();
+  await runDocking(picked.slice(0, wanted));
 }
 
 /** Dock a list of candidates, writing dock, LE and the pose onto each. */
@@ -1681,9 +1818,21 @@ async function runDocking(targets) {
   const prep = await import('./prep.js');
   const dockMod = await import('./dock.js');
   const pdb = await import('./pdb.js');
+  const cfg = (id, fallback) => (S.settings[id] === undefined ? fallback : S.settings[id]);
+  const limit = cfg('dockLimit', 120);
+  const runStarted = Date.now();
+  let done = 0;
+  let failed = 0;
+
   for (let i = 0; i < targets.length && S.docking; i += 1) {
     const c = targets[i];
-    $('#dockLine').textContent = `docking ${i + 1} of ${targets.length}…`;
+    const started = Date.now();
+    const say = (what) => {
+      const secs = Math.round((Date.now() - started) / 1000);
+      $('#dockLine').textContent = `#${c.rank} · ${i + 1} of ${targets.length} · ${what} · ${secs}s`;
+    };
+    say('preparing');
+    const tick = setInterval(() => say(c.dockProgress || 'searching'), 1000);
     try {
       /* eslint-disable no-await-in-loop */
       const ligand = await prep.prepareLigand(c.molblock || c.smiles, c.molblock ? 'sdf' : 'smi');
@@ -1693,9 +1842,21 @@ async function runDocking(targets) {
         receptorPDBQT: S.receptor.pdbqt,
         ligandPDBQT,
         box: S.receptor.box,
-        exhaustiveness: 8,
-        numModes: 3,
-        onProgress: (p) => { $('#dockLine').textContent = `docking ${i + 1} of ${targets.length} — ${p}%`; },
+        exhaustiveness: cfg('exhaustiveness', 8),
+        numModes: cfg('numModes', 3),
+        seed: cfg('dockSeed', 42),
+        cpu: Math.max(1, Math.min(cfg('dockThreads', 4), navigator.hardwareConcurrency || 4)),
+        timeoutSeconds: limit,
+        onProgress: (p) => { c.dockProgress = `searching ${p}%`; },
+        /* the search belongs in a worker; if it ever falls back into the page
+           the page will freeze, and silence about that is unkind */
+        onLog: (line) => {
+          if (!S.warnedMainThread && line.includes('page itself')) {
+            S.warnedMainThread = true;
+            toast('Docking could not start its worker, so it is running in the page —'
+              + ' nothing will redraw until each search ends.', true);
+          }
+        },
       });
       dockCancel = job.cancel;
       const res = await job.promise;
@@ -1710,21 +1871,39 @@ async function runDocking(targets) {
       if (score !== null && Number.isFinite(score)) {
         c.props.dock = score;
         if (c.props.heavy) c.props.le = -score / c.props.heavy;
+        c.dockNote = null;
+        done += 1;
+      } else {
+        c.dockNote = 'docking produced no score';
+        failed += 1;
       }
       if (best) {
         c.dockPose = pdb.pdbqtAtomsToPDB(best.atoms, 'LIG', 'X', 900);
         c.dockModes = models.map((m) => m.score).filter(Number.isFinite);
       }
     } catch (err) {
-      if (err && err.cancelled) break;
-      $('#dockLine').textContent = `docking failed: ${err.message || err}`;
+      if (err && err.cancelled) { clearInterval(tick); break; }
+      /* one ligand failing is not the run failing: say so on the row and move
+         on to the next */
+      failed += 1;
+      c.dockNote = err && err.timedOut
+        ? `docking gave up after ${limit}s`
+        : `docking failed: ${err.message || err}`;
+      toast(`#${c.rank}: ${c.dockNote}`, true);
+    } finally {
+      clearInterval(tick);
+      c.dockProgress = null;
     }
+    renderTable();
   }
+
   S.docking = false;
   dockCancel = null;
   $('#btnDockTop').hidden = false;
   $('#btnDockStop').hidden = true;
-  $('#dockLine').textContent = 'docking finished; the hits have been rescored.';
+  const spent = Math.round((Date.now() - runStarted) / 1000);
+  $('#dockLine').textContent = `${done} docked${failed ? `, ${failed} not` : ''}`
+    + ` in ${spent < 90 ? `${spent}s` : `${Math.round(spent / 60)} min`}.`;
   if (!S.profile.some((p) => p.key === 'dock')) {
     S.profile = S.profile.concat(Objectives.buildProfile(['dock', 'le'], null, Chem.PROPERTY_LABELS));
     renderCurves();
@@ -2555,6 +2734,15 @@ function restorePanels(list) {
   }
 }
 
+/* A pose is only meaningful against the reference it was aligned to. If the
+   3D query has moved on since, the old pose sits in a coordinate space of its
+   own, which is what makes two structures look like they are in different
+   rooms. Rather than draw that, the hit goes back through the overlay for the
+   reference that is live now. */
+function poseIsStale(c) {
+  return !!c.molblock && !!S.refId && !!c.refId && c.refId !== S.refId;
+}
+
 /* The one place that turns a hit into a panel item, shared by the row buttons
    and by reopening a bench. */
 function addHitToPanel(win, kind, c) {
@@ -2570,7 +2758,7 @@ function addHitToPanel(win, kind, c) {
     });
     return true;
   }
-  if (!c.molblock) return false;
+  if (!c.molblock || poseIsStale(c)) return false;
   Viewers.add(win, {
     key: `overlay:${c.smiles}`,
     role: 'hit',

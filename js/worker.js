@@ -122,6 +122,12 @@ function molFromBlock(molblock) {
 }
 
 /** Prepare the 3D query the shape tier overlays onto. */
+/* Each reference gets an id. Poses are stamped with the id of the reference
+   they were aligned to, because a pose only means anything in that frame: if
+   the query changes, an older pose is in a coordinate space of its own and
+   drawing it beside the new query is nonsense. */
+let refSeq = 0;
+
 function setReference(molblock) {
   const parsed = Chem.parseMolblock(molblock);
   const mol = molFromBlock(molblock);
@@ -134,12 +140,14 @@ function setReference(molblock) {
   });
   queryFp = fpOf(mol);
   mol.delete();
-  reference = { ref };
+  refSeq += 1;
+  reference = { ref, id: refSeq };
   /* the feature points go back as well as their tally: the viewer draws them
      as the pharmacophore, which is the thing the colour score is scoring */
   return {
     nAtoms: parsed.heavy.length,
     features: counts,
+    refId: reference.id,
     points: featureList(xyz, types),
   };
 }
@@ -186,6 +194,7 @@ function shapeScore(smiles, settings) {
     return {
       shape: best.res.shape,
       colour: best.res.colour,
+      refId: reference.id,
       molblock: Chem.writeMolblock(parsed, posed, smiles),
       nConfs: coordSets.length,
       points: featureList(posedFeatures.xyz, posedFeatures.types),
@@ -305,6 +314,7 @@ function scoreBatch(list) {
         c.props.shape = s.shape;
         c.props.colour = s.colour;
         c.molblock = s.molblock;
+        c.refId = s.refId;
         c.points = s.points;
         c.nConfs = s.nConfs;
         applyModel(c);
@@ -431,6 +441,7 @@ async function run(msg) {
       rank: c.rank,
       sd: c.sd,
       tier: c.tier,
+      refId: c.refId || null,
       outside: c.outside || null,
       molblock: c.molblock,
       points: c.points,
