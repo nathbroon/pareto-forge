@@ -301,8 +301,14 @@ function popupMenu(x, y, items) {
   document.body.append(pop);
   const w = pop.offsetWidth;
   const h = pop.offsetHeight;
-  pop.style.left = `${Math.round(Math.min(x, window.innerWidth - w - 8))}px`;
-  pop.style.top = `${Math.round(Math.min(y, window.innerHeight - h - 8))}px`;
+  /* clamped on both sides: near the left edge or the bottom of a short
+     window the old placement put part of the menu off the page */
+  pop.style.left = `${Math.round(Math.max(8, Math.min(x, window.innerWidth - w - 8)))}px`;
+  pop.style.top = `${Math.round(Math.max(8, Math.min(y, window.innerHeight - h - 8)))}px`;
+  if (h > window.innerHeight - 16) {
+    pop.style.maxHeight = `${window.innerHeight - 16}px`;
+    pop.style.overflowY = 'auto';
+  }
   const fake = document.createElement('span');
   openMenu = { btn: fake, pop };
   document.addEventListener('pointerdown', onAway, true);

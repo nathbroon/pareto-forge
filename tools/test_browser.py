@@ -144,14 +144,16 @@ def main():
                 dock: !!document.querySelector('#desk'),
                 panels: document.querySelectorAll('.pane.structure').length,
                 kind: p ? p.querySelector('.ptitle').textContent.trim() : '',
-                items: document.querySelectorAll('.pane.structure .pitem').length,
+                items: (() => { const k = document.querySelector('.pane.structure .pkey');
+                    return k ? +k.querySelector('span').textContent : 0; })(),
+                dots: document.querySelectorAll('.pane.structure .pkey .pdot').length,
                 canvas: document.querySelectorAll('.pane.structure canvas').length,
             };
         }""")
         check('the 3D button opens a structure pane on the desk',
               panel['dock'] and panel['panels'] == 1, panel)
         check('the pane says what it is showing', 'Shape overlay' in panel['kind'], panel['kind'])
-        check('it lists the query and the structure', panel['items'] == 2, panel)
+        check('the chip counts the query and the structure', panel['items'] == 2, panel)
         check('it has a viewer', panel['canvas'] > 0, panel)
 
         # the only check that matters: are the structures actually on screen?
@@ -173,13 +175,20 @@ def main():
 
         page.evaluate("() => { const p = Viewers.list()[0]; p.showFeat = true; Viewers.draw(p); }")
         page.wait_for_timeout(1500)
-        key = page.eval_on_selector_all('.pane.structure .pfeat span', 'e => e.map((x) => x.textContent)')
-        check('the pharmacophore key appears with the features', len(key) >= 2, key)
+        page.click('.pane.structure .pkey')
+        page.wait_for_timeout(400)
+        key = page.eval_on_selector_all('.pane.structure .ppop .pfeat span', 'e => e.map((x) => x.textContent)')
+        check('the pharmacophore key is there with the features', len(key) >= 2, key)
+        named = page.eval_on_selector_all('.pane.structure .ppop .plabel', 'e => e.map((x) => x.textContent.trim())')
+        check('and every structure is named by its id', any(n.startswith('#') for n in named), str(named))
+        page.mouse.click(4, 4)
+        page.wait_for_timeout(300)
 
         page.click('#tbody tr:nth-child(2) .rowbtn')
         page.wait_for_timeout(1500)
         check('a second structure joins the same panel',
-              page.eval_on_selector_all('.pane.structure .pitem', 'e => e.length') == 3)
+              page.eval_on_selector('.pane.structure .pkey span', 'e => +e.textContent') == 3,
+              page.eval_on_selector('.pane.structure .psub', 'e => e.textContent'))
 
         print('\nrearranging')
         page.evaluate("() => Viewers.open('overlay')")
@@ -405,6 +414,28 @@ def main():
                             " return Math.abs(c.yaw - 0.72) < 1e-9 && c.zoom === 1; }"))
         page.evaluate("() => { const c = Charts.list().find((x) => x.type === 'scatter3d'); Charts.close(c); }")
         page.evaluate("() => applySelection([], 'replace')")
+
+        print('\nacting on a selection')
+        page.evaluate("() => applySelection(S.results.slice(0, 6).map((c) => c.smiles), 'replace')")
+        page.wait_for_timeout(500)
+        shown = page.evaluate("""() => ['btnSelSummary', 'btnSelShape', 'btnSelDock']
+            .map((id) => !document.querySelector('#' + id).hidden)""")
+        check('a selection offers summary, overlay and docking', all(shown), str(shown))
+        page.click('#btnSelSummary')
+        page.wait_for_timeout(1500)
+        text = page.eval_on_selector('.sbody', 'e => e.innerText')
+        check('the summary says how many and where they came from',
+              'selected' in text and ('design' in text or 'library' in text or 'probe' in text),
+              text[:80].replace('\n', ' '))
+        check('and what marks them out', 'What marks them out' in text or 'look like the run' in text)
+        check('with a plot of the two that separate them',
+              page.eval_on_selector('.splot canvas', 'e => e.width > 0'))
+        page.evaluate("() => applySelection([], 'replace')")
+        page.wait_for_timeout(400)
+        check('with nothing selected it says so',
+              'Select some structures' in page.eval_on_selector('.sbody', 'e => e.innerText'))
+        page.evaluate("() => Desk.close('summary')")
+        page.wait_for_timeout(300)
 
         print('\nthe profile')
         page.eval_on_selector('.curve canvas', 'e => e.scrollIntoView({block: "center"})')

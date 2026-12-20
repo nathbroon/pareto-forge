@@ -231,8 +231,32 @@ async function boot() {
     onCount: () => {},
   });
 
+  Summary.init({
+    getResults: () => S.results,
+    getProfile: () => S.profile,
+    getSelection: () => S.selection,
+    overlaySelection: () => overlaySelection(),
+    dockSelection: () => dockSelection(),
+    plotPair: (pair) => Charts.open('scatter', { x: pair[0], y: pair[1], colour: 'origin' }),
+  });
+
   Viewers.init({
     onCount: () => {},
+    /* an overlay pane is a shortlist somebody has already made by eye, so it
+       is the natural place to say "now dock these" */
+    onDockPanel: (panel) => {
+      const wanted = panel.items.filter((i) => i.visible && i.role === 'hit')
+        .map((i) => i.key.split(':').slice(1).join(':'));
+      const picked = sortedResults().filter((c) => wanted.includes(c.smiles));
+      if (!picked.length) { toast('Nothing is shown in that panel.', true); return; }
+      if (!S.receptor) { toast('Prepare a receptor first — PDB code or a file.', true); return; }
+      if (!S.canSearch) {
+        explainNoSearch();
+        toast('Docking cannot search here — see the note under Docking.', true);
+        return;
+      }
+      runDocking(picked.slice(0, SELECTION_CAP));
+    },
     onAdd: (panel, anchor) => panelMenu(panel, anchor),
     onBlocked: () => toast('The browser blocked that window — allow pop-ups for this'
       + ' page to undock a panel.', true),
@@ -537,9 +561,39 @@ function buildProfile(presetName) {
   renderCurves();
 }
 
+/* Objectives fall into three kinds and they are not alike: the cheap
+   physicochemical properties are computed for everything, shape and colour
+   come from the 3D tier, and docking only exists for molecules somebody has
+   docked. Mixing them in one list hides which part of the run a score
+   depends on, so the profile is grouped. */
+const OBJECTIVE_GROUPS = [
+  ['physchem', 'Physicochemical', (key) => !['shape', 'colour'].includes(key)
+    && !['dock', 'le', 'lle'].includes(key)],
+  ['shape', 'Shape and colour', (key) => key === 'shape' || key === 'colour'],
+  ['dock', 'Docking', (key) => ['dock', 'le', 'lle'].includes(key)],
+];
+
+function groupOf(key) {
+  const found = OBJECTIVE_GROUPS.find(([, , test]) => test(key));
+  return found ? found[0] : 'physchem';
+}
+
 function renderCurves() {
   const host = $('#curves');
   host.innerHTML = '';
+  const hosts = {};
+  OBJECTIVE_GROUPS.forEach(([id, label]) => {
+    if (!S.profile.some((p) => groupOf(p.key) === id)) return;
+    /* only name a section when there is more than one to tell apart */
+    const shownGroups = OBJECTIVE_GROUPS
+      .filter(([gid]) => S.profile.some((p) => groupOf(p.key) === gid)).length;
+    if (shownGroups > 1) {
+      host.append(el('div', { class: 'cgroup' }, label));
+    }
+    const box = el('div', { class: 'curves' });
+    host.append(box);
+    hosts[id] = box;
+  });
   S.profile.forEach((spec, i) => {
     const row = el('div', { class: `curve${spec.use ? '' : ' off'}` });
     const head = el('div', { class: 'crow' });
@@ -569,7 +623,7 @@ function renderCurves() {
     const cv = el('canvas');
     row.append(cv);
     bindCurve(cv, spec, row);
-    host.append(row);
+    (hosts[groupOf(spec.key)] || host).append(row);
     drawCurve(cv, spec);
   });
   $('#profileCount').textContent = `${S.profile.filter((p) => p.use).length} scored`;
@@ -629,15 +683,38 @@ function openNumbers(spec, index, anchor, row) {
   }, 'Remove from the profile'));
 
   document.body.append(pop);
-  const r = anchor.getBoundingClientRect();
-  const w = pop.offsetWidth;
-  pop.style.left = `${Math.round(Math.min(r.right - w, window.innerWidth - w - 8))}px`;
-  pop.style.top = `${Math.round(Math.min(r.bottom + 4, window.innerHeight - pop.offsetHeight - 8))}px`;
+  placePopover(pop, anchor);
   S.numbersPop = pop;
   setTimeout(() => {
     document.addEventListener('pointerdown', onNumbersAway, true);
     document.addEventListener('keydown', onNumbersKey, true);
   }, 0);
+}
+
+/* Put a floating panel next to what opened it and keep every edge of it on
+   the screen: the design rail sits hard against the left of the window, so a
+   popover hung from a control there used to open half off the page. */
+function placePopover(pop, anchor) {
+  const r = anchor.getBoundingClientRect();
+  const margin = 8;
+  const w = pop.offsetWidth;
+  const maxH = window.innerHeight - margin * 2;
+  if (pop.offsetHeight > maxH) {
+    pop.style.maxHeight = `${maxH}px`;
+    pop.style.overflowY = 'auto';
+  }
+  const h = Math.min(pop.offsetHeight, maxH);
+  let left = r.right - w;
+  if (left < margin) left = Math.min(r.left, window.innerWidth - w - margin);
+  left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
+  /* below the anchor if it fits, above it if that is where the room is */
+  let top = r.bottom + 4;
+  if (top + h > window.innerHeight - margin) {
+    top = r.top - 4 - h > margin ? r.top - 4 - h : window.innerHeight - h - margin;
+  }
+  top = Math.max(margin, top);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
 }
 
 function closeNumbers() {
@@ -1498,12 +1575,13 @@ function applySelection(list, mode) {
 function afterSelection() {
   const n = S.selection.size;
   $('#selInfo').textContent = n ? `${n.toLocaleString()} selected` : '';
-  $('#btnSelClear').hidden = !n;
-  $('#btnSelOnly').hidden = !n;
+  ['btnSelClear', 'btnSelOnly', 'btnSelSummary', 'btnSelShape', 'btnSelDock']
+    .forEach((id) => { $(`#${id}`).hidden = !n; });
   const only = $('#btnSelOnly');
   only.dataset.tip = S.onlySelected ? 'Show every hit again' : 'Keep only the selected candidates';
   only.classList.toggle('on', S.onlySelected);
   Charts.redrawAll();
+  if (Summary.isOpen()) Summary.render();
   renderTable();
   renderSeries();
 }
@@ -1895,6 +1973,43 @@ function explainNoSearch() {
       'Serve the folder instead — <code>python tools/serve.py</code> sends the'
       + ' headers itself — and docking will work.'));
   }
+}
+
+/* ------------------------------------------- acting on a selection */
+
+const SELECTION_CAP = 12;
+
+function selectedCandidates() {
+  if (!S.selection || !S.selection.size) return [];
+  return sortedResults().filter((c) => S.selection.has(c.smiles));
+}
+
+/** Overlay whatever is selected, computing the 3D for anything that never
+ *  reached the shape tier. Asking for the overlay is asking for the run. */
+function overlaySelection() {
+  const picked = selectedCandidates();
+  if (!picked.length) { toast('Nothing is selected.', true); return; }
+  const take = picked.slice(0, SELECTION_CAP);
+  if (picked.length > take.length) {
+    toast(`Overlaying the best ${take.length} of ${picked.length} selected.`);
+  }
+  take.forEach((c) => showInWindow('overlay', c));
+}
+
+function dockSelection() {
+  const picked = selectedCandidates();
+  if (!picked.length) { toast('Nothing is selected.', true); return; }
+  if (!S.receptor) { toast('Prepare a receptor first.', true); return; }
+  if (!S.canSearch) {
+    explainNoSearch();
+    toast('Docking cannot search here — see the note under Docking.', true);
+    return;
+  }
+  const take = picked.slice(0, SELECTION_CAP);
+  if (picked.length > take.length) {
+    toast(`Docking the best ${take.length} of ${picked.length} selected.`);
+  }
+  runDocking(take);
 }
 
 async function dockTopHits() {
@@ -2634,6 +2749,7 @@ function colourMenu() {
   const host = $('#deskbar');
   const r = host.getBoundingClientRect();
   const choices = [['score', 'Score'], ['front', 'Pareto front'],
+    ['origin', 'Where it came from'],
     ...S.profile.map((p) => [p.key, p.label])];
   UI.popupMenu(r.left + 180, r.bottom + 4, choices.map(([key, label]) => ({
     label,
@@ -2666,6 +2782,10 @@ function actions() {
     /* design */
     run: () => run(),
     stop: () => { S.worker.postMessage({ cmd: 'stop' }); },
+    overlaySelection: () => overlaySelection(),
+    dockSelection: () => dockSelection(),
+    summarise: () => Summary.open(),
+    hasSelection: () => !!(S.selection && S.selection.size),
     rescore: () => rescore(),
     clear: () => { S.results = []; S.selected = null; renderAll(); },
     isRunning: () => !!S.running,

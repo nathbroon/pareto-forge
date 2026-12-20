@@ -193,9 +193,15 @@ const Desk = (() => {
   }
 
   function focus(pane) {
+    /* Pressing inside a pane focuses it, so this runs at the start of every
+       drag, click and rotate. Laying the desk out again from here would pull
+       the pane's element out of the document and put it back, which cancels
+       the gesture in progress: the canvas sees the pointerdown and nothing
+       after it. Only a real change of pane is worth a reflow. */
+    const changed = active !== pane;
     active = pane;
     for (const p of panes) p.el.classList.toggle('active', p === pane);
-    if (layout === 'tabs') reflow();
+    if (layout === 'tabs' && changed) reflow();
   }
 
   /* ---------------------------------------------------------- layout */
@@ -212,7 +218,14 @@ const Desk = (() => {
   function currentLayout() { return layout; }
 
   function reflow() {
-    for (const p of panes) host.appendChild(p.el);
+    /* only touch the document when the order is actually wrong: moving a node
+       that is already in place still interrupts anything the pointer is doing
+       inside it */
+    const want = panes.map((p) => p.el);
+    const have = [...host.children].filter((el) => el.classList.contains('pane'));
+    if (want.length !== have.length || want.some((el, i) => have[i] !== el)) {
+      for (const el of want) host.appendChild(el);
+    }
     if (layout === 'tabs' && panes.length && !panes.includes(active)) active = panes[0];
     for (const p of panes) p.el.classList.toggle('hidden', layout === 'tabs' && p !== active);
     strip();
@@ -264,7 +277,11 @@ const Desk = (() => {
 
   return {
     init, add, close, closeKind, move, refresh, refreshAll, get, list, order,
-    applyOrder, setLayout, currentLayout, reflow, resizeAll, focus, host: () => host,
+    applyOrder, setLayout, currentLayout, reflow, resizeAll, host: () => host,
+    focus: (what) => {
+      const target = typeof what === 'string' ? get(what) : what;
+      if (target) focus(target);
+    },
   };
 })();
 

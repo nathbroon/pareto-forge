@@ -135,11 +135,16 @@ function buildChrome(a) {
     iconButton('tidy', 'Tidy the free layout', { id: 'btnTidy', key: '⌘J', onClick: () => a.tidy() }),
     spacer(),
     label('', 'selInfo'),
+    iconButton('parallel', 'Summarise what is selected', { id: 'btnSelSummary', onClick: () => a.summarise() }),
+    iconButton('overlay', 'Overlay the selected structures on the 3D query',
+      { id: 'btnSelShape', onClick: () => a.overlaySelection() }),
+    iconButton('poses', 'Dock the selected structures',
+      { id: 'btnSelDock', onClick: () => a.dockSelection() }),
     iconButton('keep', 'Keep only the selected candidates', { id: 'btnSelOnly' }),
     iconButton('close', 'Clear the selection', { id: 'btnSelClear' }),
   ]);
-  $('#btnSelOnly').hidden = true;
-  $('#btnSelClear').hidden = true;
+  ['btnSelOnly', 'btnSelClear', 'btnSelSummary', 'btnSelShape', 'btnSelDock']
+    .forEach((id) => { $(`#${id}`).hidden = true; });
 
   /* ------------------------------------------------ header tools */
 

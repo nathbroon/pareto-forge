@@ -130,8 +130,10 @@ const Viewers = (() => {
       title: () => `${PANEL_KINDS[panel.kind].label} ${panel.n}`,
       subtitle: () => {
         if (panel.popup) return 'in its own window';
-        const shown = panel.items.filter((i) => i.visible && i.role === 'hit').length;
-        return shown ? `${shown} structure${shown === 1 ? '' : 's'}` : '';
+        const shown = panel.items.filter((i) => i.visible && i.role === 'hit');
+        if (!shown.length) return '';
+        const names = shown.map((i) => i.label).slice(0, 3).join(' · ');
+        return shown.length > 3 ? `${names} +${shown.length - 3}` : names;
       },
       menu: () => menuItems(panel),
       onResize: () => {
@@ -158,6 +160,12 @@ const Viewers = (() => {
   function menuItems(panel) {
     const styles = { stick: 'sticks', line: 'lines', sphere: 'spheres' };
     return [
+      ...(panel.kind === 'overlay' ? [{
+        label: 'Dock what is shown here',
+        icon: 'poses',
+        enabled: () => panel.items.some((i) => i.visible && i.role === 'hit'),
+        run: () => hooks.onDockPanel && hooks.onDockPanel(panel),
+      }] : []),
       { label: 'Add structures…', icon: 'plus',
         run: () => { if (hooks.onAdd) hooks.onAdd(panel, panel.el.querySelector('.ptype')); } },
       { label: `Drawn as ${styles[panel.style]}`, icon: styles[panel.style], keepOpen: true,
@@ -316,11 +324,17 @@ const Viewers = (() => {
     return { stick: { radius: thin ? 0.1 : 0.16, colorscheme: item.colour.name } };
   }
 
+  /* What is on screen is the point of this pane, so the list of structures
+     lives behind one small chip in the corner rather than taking a third of
+     the height. The chip still says how many are shown and in what colour,
+     and the ids are in the pane's own subtitle, so nothing has to be opened
+     to know what is being looked at. */
   function legend(panel) {
     const list = panel.el.querySelector('.plist');
     const note = panel.el.querySelector('.pnote');
     const kind = PANEL_KINDS[panel.kind];
     panel.el.classList.toggle('bare', !panel.items.length);
+    closeKey(panel);
     if (!panel.items.length) {
       const missing = hooks.whatIsMissing ? hooks.whatIsMissing(panel.kind) : '';
       note.hidden = false;
@@ -330,10 +344,29 @@ const Viewers = (() => {
     }
     note.hidden = true;
     note.innerHTML = '';
-    const shown = panel.items.filter((i) => i.visible).length;
-    list.innerHTML = `<div class="pcount">${shown} of ${panel.items.length} shown`
-      + `${panel.popup ? ' · in its own window' : ''}</div>`
-      + (panel.showFeat ? featureKey(panel) : '');
+    const shown = panel.items.filter((i) => i.visible);
+    const dots = panel.items.slice(0, 6).map((i) => `<i class="pdot${i.visible ? '' : ' off'}"
+      style="background:${i.colour.hex}"></i>`).join('');
+    list.innerHTML = `<button class="pkey" type="button"
+        data-tip="What is in this view">${dots}<span>${shown.length}</span></button>`;
+    list.querySelector('.pkey').onclick = (e) => {
+      e.stopPropagation();
+      togglePop(panel, e.currentTarget);
+    };
+    /* the header carries the ids, so redraw it whenever the contents change */
+    Desk.refresh(panel.id);
+  }
+
+  function closeKey(panel) {
+    const open = panel.el.querySelector('.ppop');
+    if (open) open.remove();
+  }
+
+  function togglePop(panel, anchor) {
+    if (panel.el.querySelector('.ppop')) { closeKey(panel); return; }
+    const pop = document.createElement('div');
+    pop.className = 'ppop';
+    pop.innerHTML = panel.showFeat ? featureKey(panel) : '';
     panel.items.forEach((item) => {
       const row = document.createElement('div');
       row.className = `pitem${item.visible ? '' : ' off'}`;
@@ -345,13 +378,21 @@ const Viewers = (() => {
         if (e.target.closest('.px')) return;
         item.visible = !item.visible;
         draw(panel);
+        Desk.refresh(panel.id);
       };
       row.querySelector('.px').onclick = (e) => {
         e.stopPropagation();
         removeItem(panel, item.key);
       };
-      list.appendChild(row);
+      pop.appendChild(row);
     });
+    anchor.parentNode.appendChild(pop);
+    const away = (e) => {
+      if (pop.contains(e.target) || e.target === anchor) return;
+      closeKey(panel);
+      document.removeEventListener('pointerdown', away, true);
+    };
+    setTimeout(() => document.addEventListener('pointerdown', away, true), 0);
   }
 
   function renderStrip() { /* the desk draws the tab strip for every pane */ }

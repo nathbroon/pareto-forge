@@ -64,6 +64,16 @@ population, generations and how deep the 3D tier goes — Fast for a look around
 Thorough when the answer matters. Stop lands within a couple of seconds even
 with 3D scoring on, and keeps everything scored up to that point.
 
+**Acting on a selection**
+
+Any selection — lassoed on a chart, shift-dragged in the 3D box, picked in the
+table — can be summarised, overlaid in 3D or docked straight from the bar above
+the desk. The summary pane says how many were chosen and where they came from,
+which properties set them apart from everything else (standardised difference,
+so a weight and a donor count are comparable), how alike they are to each other
+by Tanimoto, and plots the two properties that separate them best. An overlay
+pane is a shortlist made by eye, so its own menu will dock what it is showing.
+
 **The views**
 
 Scatter, 3D scatter, histogram, box and whisker, a profile plot across all

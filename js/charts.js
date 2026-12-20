@@ -25,6 +25,10 @@ const CHART_TYPES = {
 };
 
 /* Bands for a continuous colouring, and the palette a categorical one uses. */
+/* the non-property things a chart can be coloured by */
+const COLOUR_EXTRAS = [['none', 'one colour'], ['front', 'Pareto front'],
+  ['origin', 'where it came from']];
+
 const BAND_COLOURS = ['#4f7fd8', '#45c8bf', '#6fcf88', '#e0a33c', '#e2695f'];
 const CATEGORY_COLOURS = ['#e0a33c', '#9b8cf0', '#45c8bf', '#6fcf88', '#e2695f',
   '#5a8dde', '#d2569f', '#c3b53f'];
@@ -187,7 +191,7 @@ const Charts = (() => {
       return [...common,
         pick('x', 'Across'),
         pick('y', 'Up'),
-        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        pick('colour', 'Colour', COLOUR_EXTRAS),
         ...zoom];
     }
     if (chart.type === 'scatter3d') {
@@ -195,14 +199,14 @@ const Charts = (() => {
         pick('x', 'Across'),
         pick('y', 'Up'),
         pick('z', 'Depth'),
-        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        pick('colour', 'Colour', COLOUR_EXTRAS),
         { label: 'Straighten up', icon: 'zoom',
           run: () => { chart.yaw = 0.72; chart.pitch = 0.34; chart.zoom = 1; redrawOne(chart); } }];
     }
     if (chart.type === 'histogram') {
       return [...common,
         pick('x', 'Showing'),
-        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+        pick('colour', 'Colour', COLOUR_EXTRAS),
         { label: `Bins: ${chart.bins}`, icon: 'histogram', keepOpen: true,
           run: () => { chart.bins = chart.bins >= 48 ? 12 : chart.bins + 12; redrawOne(chart); } },
         ...zoom];
@@ -219,7 +223,7 @@ const Charts = (() => {
                 run: () => { chart.scale = v; redrawOne(chart); } }))) },
         pick('split', 'Split', [['none', 'all together'], ['front', 'by Pareto front'],
           ['feasible', 'by filters'], ['quartile', 'by score quartile']]),
-        pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']])];
+        pick('colour', 'Colour', COLOUR_EXTRAS)];
     }
     if (chart.type === 'model') {
       const names = (globalThis.Models ? Models.list() : []).map((m) => m.name);
@@ -236,7 +240,7 @@ const Charts = (() => {
               run: () => { chart.fitView = v; redrawOne(chart); } }))) }];
     }
     return [...common,
-      pick('colour', 'Colour', [['none', 'one colour'], ['front', 'Pareto front']]),
+      pick('colour', 'Colour', COLOUR_EXTRAS),
       ...zoom];
   }
 
@@ -380,6 +384,20 @@ const Charts = (() => {
   function colouring(chart, all) {
     const key = chart.colour;
     if (!key || key === 'none') return null;
+    if (key === 'origin') {
+      const names = { probe: 'probe', library: 'library', prior: 'earlier design', design: 'new design' };
+      const seen = ['probe', 'library', 'prior', 'design']
+        .filter((o) => all.some((c) => (c.origin || 'design') === o));
+      return {
+        kind: 'category',
+        label: 'Came from',
+        bands: seen.map((o, i) => ({
+          name: names[o] || o,
+          hex: CATEGORY_COLOURS[i % CATEGORY_COLOURS.length],
+          test: (c) => (c.origin || 'design') === o,
+        })),
+      };
+    }
     if (key === 'front') {
       const fronts = [...new Set(all.map((c) => (c.front || 0)))].sort((a, b) => a - b).slice(0, 8);
       return {
@@ -937,25 +955,40 @@ const Charts = (() => {
     }).sort((a, b) => b.z - a.z);
     chart.projected = screen;
 
+    /* A selection inside a cloud has to win against hundreds of neighbours,
+       so the rest of the cloud steps back: faint, small and grey, while the
+       chosen points keep their colour, gain a ring and are drawn last. */
+    const anySel = sel.size > 0;
     const selected = [];
     screen.forEach((s) => {
       if (sel.has(s.c.smiles)) { selected.push(s); return; }
       const near = 1 - Math.max(0, Math.min(1, (s.z + 1.4) / 2.8));
-      g.globalAlpha = 0.35 + near * 0.55;
-      g.fillStyle = s.c.ok === false ? css('--muted-dot')
-        : (bandOf(col, s.c) || { hex: css('--accent') }).hex;
+      g.globalAlpha = anySel ? 0.12 + near * 0.1 : 0.35 + near * 0.55;
+      g.fillStyle = anySel ? css('--muted-dot')
+        : (s.c.ok === false ? css('--muted-dot')
+          : (bandOf(col, s.c) || { hex: css('--accent') }).hex);
       g.beginPath();
-      g.arc(s.x, s.y, 1.9 + near * 1.6, 0, Math.PI * 2);
+      g.arc(s.x, s.y, (anySel ? 1.5 : 1.9) + near * 1.6, 0, Math.PI * 2);
       g.fill();
     });
     g.globalAlpha = 1;
     selected.forEach((s) => {
-      g.fillStyle = css('--sel');
+      const near = 1 - Math.max(0, Math.min(1, (s.z + 1.4) / 2.8));
+      const r = 4.2 + near * 1.8;
+      /* a halo in the pane's own background colour cuts the point out of
+         whatever is behind it */
       g.beginPath();
-      g.arc(s.x, s.y, 4.4, 0, Math.PI * 2);
+      g.arc(s.x, s.y, r + 2.4, 0, Math.PI * 2);
+      g.fillStyle = css('--card');
+      g.globalAlpha = 0.85;
       g.fill();
-      g.strokeStyle = css('--bg');
-      g.lineWidth = 1.2;
+      g.globalAlpha = 1;
+      g.beginPath();
+      g.arc(s.x, s.y, r, 0, Math.PI * 2);
+      g.fillStyle = (bandOf(col, s.c) || { hex: css('--accent') }).hex;
+      g.fill();
+      g.lineWidth = 1.6;
+      g.strokeStyle = css('--sel');
       g.stroke();
     });
 
@@ -1349,8 +1382,10 @@ const Charts = (() => {
       if (chart.drag && chart.drag.mode === 'spin') {
         const d = chart.drag;
         d.x1 = x; d.y1 = y;
-        chart.yaw = d.yaw0 + (x - d.x0) * 0.01;
-        chart.pitch = Math.max(-1.05, Math.min(1.05, d.pitch0 + (y - d.y0) * 0.01));
+        /* the pointer holds the box: dragging right brings the right-hand
+           face towards you, dragging down tips the top towards you */
+        chart.yaw = d.yaw0 - (x - d.x0) * 0.01;
+        chart.pitch = Math.max(-1.05, Math.min(1.05, d.pitch0 - (y - d.y0) * 0.01));
         draw(chart);
         return;
       }
