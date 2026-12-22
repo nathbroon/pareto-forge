@@ -163,7 +163,59 @@ function migrateStorage() {
   } catch (err) { /* private browsing; nothing to carry over */ }
 }
 
+/* Every module is a plain script on the page, so one file that fails to
+   arrive — a half-updated copy, a stale cache, a blocked request — used to
+   leave the page sitting on "starting the chemistry engine…" for ever with
+   nothing said. Name what is missing instead. */
+const REQUIRED_MODULES = {
+  UI: 'js/ui.js',
+  Chrome: 'js/chrome.js',
+  Desk: 'js/desk.js',
+  Windows: 'js/windows.js',
+  Charts: 'js/charts.js',
+  Viewers: 'js/viewers.js',
+  Summary: 'js/summary.js',
+  Session: 'js/session.js',
+  Chem: 'js/chem.js',
+  Objectives: 'js/objectives.js',
+  QSAR: 'js/qsar.js',
+  Models: 'js/models.js',
+  Train: 'js/train.js',
+  Build: 'js/build.js',
+  Generate: 'js/generate.js',
+};
+
+function missingModules() {
+  return Object.entries(REQUIRED_MODULES)
+    .filter(([name]) => typeof globalThis[name] === 'undefined')
+    .map(([, file]) => file);
+}
+
+function sayBootFailed(what, detail) {
+  const host = document.querySelector('#booting');
+  if (!host) return;
+  host.hidden = false;
+  host.style.color = 'var(--warn, #c2410c)';
+  host.textContent = detail ? `${what} — ${detail}` : what;
+  host.title = detail || '';
+}
+
 async function boot() {
+  const missing = missingModules();
+  if (missing.length) {
+    sayBootFailed(`These files did not load: ${missing.join(', ')}`,
+      'the copy being served is out of step — reload holding shift, or check those files are there');
+    return;
+  }
+  try {
+    await start();
+  } catch (err) {
+    sayBootFailed('Could not start', (err && err.message) || String(err));
+    throw err;
+  }
+}
+
+async function start() {
   migrateStorage();
   try {
     S.config = await (await fetch('config.json')).json();
